@@ -13,7 +13,7 @@ class TestScriptsDir:
 
     def test_scripts_dir_contains_sh_files(self):
         sh_files = list(SCRIPTS_DIR.glob("*.sh"))
-        assert len(sh_files) >= 8, f"Expected >= 8 scripts, found {len(sh_files)}"
+        assert len(sh_files) >= 11, f"Expected >= 11 scripts, found {len(sh_files)}"
 
 
 class TestRunDiagnosticValidation:
@@ -57,6 +57,24 @@ class TestArgBuilding:
     def test_false_kwarg_omitted(self):
         cmd = self._capture_cmd("mac-disk-health.sh", verbose=False)
         assert "--verbose" not in cmd
+
+    def test_apply_true_becomes_flag(self):
+        cmd = self._capture_cmd("mac-node-update.sh", apply=True)
+        assert "--apply" in cmd
+
+    def test_apply_false_omitted(self):
+        cmd = self._capture_cmd("mac-node-update.sh", apply=False)
+        assert "--apply" not in cmd
+
+    def test_include_mcp_venvs_becomes_hyphenated_flag(self):
+        cmd = self._capture_cmd("mac-node-update.sh", include_mcp_venvs=True)
+        assert "--include-mcp-venvs" in cmd
+
+    def test_list_mcp_servers_only_stdout_flag(self):
+        cmd = self._capture_cmd("mac-mcp-servers.sh")
+        assert "--stdout" in cmd
+        # No extra flags for a no-arg tool
+        assert len([c for c in cmd if c.startswith("--")]) == 1
 
 
 class TestConstants:

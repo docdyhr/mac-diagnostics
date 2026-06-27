@@ -15,6 +15,12 @@ Small macOS diagnostic shell scripts for collecting sleep/wake, startup item, cr
 - `scripts/mac-network.sh` — inspect network services, interfaces, routes, DNS, connectivity, Wi-Fi state, established connections, listening ports, and HTTP latency.
 - `scripts/mac-quick-health.sh` — fast overview across CPU, memory, disk, network, sleep blockers, battery, crashes, startup items, and thermal state.
 
+**Developer environment tooling:**
+
+- `scripts/mac-mcp-servers.sh` — audit all Claude Desktop MCP servers: type classification (python-venv / npx / uvx / docker / ssh), path health checks, and env var key names (values redacted).
+- `scripts/mac-node-packages.sh` — audit Node.js and Bun ecosystem: detect all Node installations, list npm global packages per prefix, show Bun tools in `~/.bun/bin`, and report available updates.
+- `scripts/mac-node-update.sh` — show or apply updates for global npm and Bun packages; with `--include-mcp-venvs` also audits/upgrades pip packages in Python venv MCP servers.
+
 There is also a top-level `mac-sleep-investigate.sh` kept for convenience/backwards compatibility.
 
 ## MCP server
@@ -27,6 +33,21 @@ python mcp/server.py
 ```
 
 The MCP server wraps scripts from `scripts/` and returns the generated report text.
+It exposes 11 tools in total:
+
+| Tool | Description |
+|---|---|
+| `quick_health_check` | Fast 30-second overview |
+| `investigate_sleep` | Sleep blockers, wake reasons |
+| `investigate_cpu_memory` | CPU usage, memory pressure |
+| `investigate_disk` | SMART status, free space |
+| `investigate_network` | Connectivity, DNS, routing |
+| `investigate_crashes` | App crashes, panics, OOM kills |
+| `investigate_battery` | Battery health, cycle count |
+| `investigate_startup_items` | Launch agents and daemons |
+| `list_mcp_servers` | Audit Claude Desktop MCP server config |
+| `inspect_node_packages` | Node/Bun ecosystem audit and update report |
+| `update_node_packages` | Apply npm/bun updates (dry-run by default) |
 
 ## Usage
 
@@ -41,6 +62,13 @@ Run a script directly:
 ./scripts/mac-cpu-memory.sh --since 2h
 ./scripts/mac-disk-health.sh
 ./scripts/mac-network.sh
+
+# Developer environment tools
+./scripts/mac-mcp-servers.sh --stdout
+./scripts/mac-node-packages.sh --stdout
+./scripts/mac-node-update.sh --stdout                        # dry-run
+./scripts/mac-node-update.sh --stdout --apply                # apply updates
+./scripts/mac-node-update.sh --stdout --apply --include-mcp-venvs  # also update Python venvs
 ```
 
 By default, each script writes a timestamped report folder on your Desktop.
