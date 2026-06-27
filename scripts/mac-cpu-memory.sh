@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+STDOUT_MODE=0
+SINCE="1h"
+OUTDIR="$HOME/Desktop/mac-cpu-memory-$(date +%Y%m%d-%H%M%S)"
+
+usage() {
+  cat <<EOF
+mac-cpu-memory.sh
+
+Investigate CPU pressure, memory pressure, and swap usage.
+
+Usage:
+  $0 [options]
+
+Options:
+  --since "1h"   How far back to check logs (default: 1h)
+  --out PATH     Output folder
+  --stdout       Print report to stdout when done (used by MCP server)
+  -h, --help     Show help
+
+Examples:
+  $0 --since 2h
+  $0 --since "2026-05-21 10:00"
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --since) SINCE="$2"; shift 2 ;;
+    --out) OUTDIR="$2"; shift 2 ;;
+    --stdout) STDOUT_MODE=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "Unknown option: $1"; usage; exit 1 ;;
+  esac
+done
+
+mkdir -p "$OUTDIR"
+REPORT="$OUTDIR/report.txt"
+
+section() {
+  echo
+  echo "============================================================"
+  echo "$1"
+  echo "============================================================"
+}
+
+run() {
+  local title="$1"
+  shift
+  echo "Running: $title"
+  {
+    section "$title"
+    echo "\$ $*"
+    echo
+    timeout 45 "$@" 2>&1 || echo "Command timed out or failed: $*"
+  } | tee -a "$REPORT" >/dev/null
+}
+
+echo "Writing report to:"
+echo "$REPORT"
+echo
+
+{
+  echo "macOS CPU / Memory Diagnostic Report"
+  echo "Generated: $(date)"
+  echo "Host: $(hostname)"
+  echo "User: $(whoami)"
+  echo "Since: $SINCE"
+  echo
+  sw_vers
+} > "$REPORT"
+
+LOG_TIME_ARGS=(--last "$SINCE")
+
+run "Hardware: CPU and memory" \
+  bash -c "sysctl -n hw.model; echo; sysctl hw.physicalcpu hw.logicalcpu; sysctl hw.memsize | awk '{printf \"Physical RAM: %.1f GB\n\", \$2/1073741824}'"
+
+run "CPU usage snapshot (3 samples, top 20 processes)" \
+  bash -c "top -l 3 -s 1 -o cpu -n 20 2>/dev/null | tail -80"
+
+run "Top 20 processes by CPU right now" \
+  bash -c "ps -arcwwwxo 'pid %cpu %mem command' 2>/dev/null | head -21"
+
+run "Top 20 processes by memory right now" \
+  bash -c "ps -arcwwwxo 'pid %mem rss command' 2>/dev/null | sort -rk2 | head -21"
+
+run "Memory pressure status" \
+  memory_pressure
+
+run "Virtual memory statistics" \
+  vm_stat
+
+run "Swap usage" \
+  sysctl vm.swapusage
+
+run "Memory pressure events (unified log)" \
+  log show "${LOG_TIME_ARGS[@]}" --style syslog \
+  --predicate 'eventMessage CONTAINS[c] "memory pressure" OR eventMessage CONTAINS[c] "compressor" OR eventMessage CONTAINS[c] "jetsam" OR eventMessage CONTAINS[c] "swap"'
+
+run "CPU throttle / thermal events (unified log)" \
+  log show "${LOG_TIME_ARGS[@]}" --style syslog \
+  --predicate 'process == "thermald" OR eventMessage CONTAINS[c] "thermal pressure" OR eventMessage CONTAINS[c] "CPU throttl"'
+
+run "Thermal state (pmset)" \
+  pmset -g thermlog
+
+cat <<EOF | tee -a "$REPORT" >/dev/null
+
+============================================================
+Suggested interpretation
+============================================================
+
+1. Memory pressure levels (memory_pressure output):
+   - System-wide memory free percentage:
+     > 30%  Normal — plenty of headroom
+     10-30% Warning — memory is being actively managed
+     < 10%  Critical — aggressive swapping, performance degraded
+
+2. vm_stat key fields:
+   - "Pages free"              → immediately available RAM
+   - "Pages occupied by compressor" → compressed RAM (normal, saves memory)
+   - "Pageouts"                → data written to disk swap — high = pressure
+   - "Pages swapped out"       → total swap writes
+
+3. Swap (sysctl vm.swapusage):
+   - A few hundred MB is normal
+   - Several GB = significant memory pressure
+   - Check Activity Monitor → Memory tab for "Memory Used" breakdown
+
+4. CPU throttling:
+   - Sustained high "kernel_task" CPU = macOS throttling other processes
+   - Check pmset -g thermlog for thermal alerts
+   - Sustained high fan speed → check mac-thermal-investigate (if available)
+
+5. Common memory hogs:
+   - Browsers (Chrome, Firefox) — each tab uses RAM
+   - LM Studio / Ollama / local AI servers
+   - Virtual machines (Parallels, UTM, VMware)
+   - Docker Desktop
+   - Xcode + simulators
+
+6. Quick fix: to force a memory pressure reduction:
+   sudo purge   (clears disk cache — not harmful, temporary)
+
+EOF
+
+[[ "$STDOUT_MODE" -eq 1 ]] && cat "$REPORT"
+echo "Done."
+echo "Report saved to:"
+echo "$REPORT"

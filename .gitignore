@@ -1,0 +1,35 @@
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Generated diagnostic reports / logs
+mac-sleep-investigation-*/
+mac-startup-items-*/
+mac-crashes-*/
+mac-battery-*/
+mac-cpu-memory-*/
+mac-disk-health-*/
+mac-network-*/
+mac-quick-health-*/
+*.log
+*.tmp
+
+# Local/editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+build/
+dist/
+*.egg-info/
+.venv/
+venv/
+env/
+.ruff_cache/
+.pytest_cache/
+.mypy_cache/
