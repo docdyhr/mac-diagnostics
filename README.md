@@ -1,5 +1,7 @@
 # mac-diagnostics
 
+![CI](https://github.com/docdyhr/mac-diagnostics/actions/workflows/ci.yml/badge.svg)
+
 Small macOS diagnostic shell scripts for collecting sleep/wake, startup item, crash, and battery reports.
 
 ## Scripts

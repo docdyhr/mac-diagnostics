@@ -4,9 +4,8 @@ from pathlib import Path
 # Allow running as a script (python mcp/server.py) rather than only as a module
 sys.path.insert(0, str(Path(__file__).parent))
 
-from runner import run_diagnostic  # type: ignore[import-not-found]  # noqa: E402
-
 from fastmcp import FastMCP  # noqa: E402
+from runner import run_diagnostic  # type: ignore[import-not-found]  # noqa: E402
 
 mcp = FastMCP(
     "mac-diagnostics",
@@ -20,8 +19,11 @@ mcp = FastMCP(
 
 @mcp.tool()
 def quick_health_check() -> str:
-    """Fast macOS health snapshot across all domains (CPU, memory, disk, network, battery).
-    Completes in under 30 seconds. Run this first to find which area needs deeper investigation."""
+    """Fast macOS health snapshot (CPU, memory, disk, network, sleep, battery).
+
+    Completes in under 30 seconds. Run this first to find which area needs deeper
+    investigation.
+    """
     return run_diagnostic("mac-quick-health.sh")
 
 
@@ -45,7 +47,8 @@ def investigate_sleep(
 @mcp.tool()
 def investigate_cpu_memory(since: str = "1h") -> str:
     """Diagnose high CPU usage, memory pressure, and swap activity.
-    Collects top processes, vm_stat, memory pressure level, and thermal throttling events.
+    Collects top processes, vm_stat, memory pressure level, and thermal throttling
+    events.
 
     Args:
         since: How far back to check unified log — e.g. "1h", "2h"
@@ -55,7 +58,8 @@ def investigate_cpu_memory(since: str = "1h") -> str:
 
 @mcp.tool()
 def investigate_disk(verbose: bool = False) -> str:
-    """Check disk health (SMART status), free space, storage breakdown, and Time Machine state.
+    """Check disk health (SMART status), free space, storage breakdown, and Time Machine
+    state.
 
     Args:
         verbose: Include detailed per-partition info for every disk node
@@ -72,7 +76,8 @@ def investigate_network() -> str:
 
 @mcp.tool()
 def investigate_crashes(since: str = "24h") -> str:
-    """Collect recent app crash logs, system panics, OOM kills, and watchdog terminations.
+    """Collect recent app crash logs, system panics, OOM kills, and watchdog
+    terminations.
 
     Args:
         since: How far back to look — e.g. "24h", "48h", "2026-05-21 10:00"
@@ -90,7 +95,9 @@ def investigate_battery() -> str:
 @mcp.tool()
 def investigate_startup_items() -> str:
     """List all launch agents, launch daemons, and login items.
-    Identifies third-party services loaded at startup that may affect performance or privacy."""
+    Identifies third-party services loaded at startup that may affect performance or
+    privacy.
+    """
     return run_diagnostic("mac-startup-items.sh")
 
 

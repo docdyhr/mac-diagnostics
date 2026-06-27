@@ -1,0 +1,64 @@
+"""Smoke tests for mcp.runner."""
+
+from unittest.mock import patch
+
+import pytest
+
+from mcp.runner import MAX_OUTPUT_BYTES, SCRIPTS_DIR, run_diagnostic
+
+
+class TestScriptsDir:
+    def test_scripts_dir_exists(self):
+        assert SCRIPTS_DIR.is_dir(), f"SCRIPTS_DIR not found: {SCRIPTS_DIR}"
+
+    def test_scripts_dir_contains_sh_files(self):
+        sh_files = list(SCRIPTS_DIR.glob("*.sh"))
+        assert len(sh_files) >= 8, f"Expected >= 8 scripts, found {len(sh_files)}"
+
+
+class TestRunDiagnosticValidation:
+    def test_missing_script_raises_file_not_found(self):
+        with pytest.raises(FileNotFoundError, match="Script not found"):
+            run_diagnostic("does-not-exist.sh")
+
+    def test_missing_script_message_contains_name(self):
+        with pytest.raises(FileNotFoundError, match="totally-fake.sh"):
+            run_diagnostic("totally-fake.sh")
+
+
+class TestArgBuilding:
+    """Test kwarg-to-flag translation without spawning any process."""
+
+    def _capture_cmd(self, *args, **kwargs):
+        captured = []
+
+        def fake_popen(cmd, **_):
+            captured.append(cmd)
+            raise FileNotFoundError("intentional stop")
+
+        with (
+            patch("mcp.runner.Path.exists", return_value=True),
+            patch("mcp.runner.subprocess.Popen", side_effect=fake_popen),
+        ):
+            with pytest.raises(FileNotFoundError, match="intentional stop"):
+                run_diagnostic(*args, **kwargs)
+        return captured[0]
+
+    def test_bool_true_becomes_flag(self):
+        cmd = self._capture_cmd("mac-sleep-investigate.sh", verbose=True, since="12h")
+        assert "--verbose" in cmd
+        assert "--since" in cmd
+        assert "12h" in cmd
+
+    def test_none_kwarg_omitted(self):
+        cmd = self._capture_cmd("mac-network.sh", until=None)
+        assert "--until" not in cmd
+
+    def test_false_kwarg_omitted(self):
+        cmd = self._capture_cmd("mac-disk-health.sh", verbose=False)
+        assert "--verbose" not in cmd
+
+
+class TestConstants:
+    def test_max_output_bytes(self):
+        assert MAX_OUTPUT_BYTES == 500_000
