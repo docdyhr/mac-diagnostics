@@ -21,8 +21,6 @@ Small macOS diagnostic shell scripts for collecting sleep/wake, startup item, cr
 - `scripts/mac-node-packages.sh` — audit Node.js and Bun ecosystem: detect all Node installations, list npm global packages per prefix, show Bun tools in `~/.bun/bin`, and report available updates.
 - `scripts/mac-node-update.sh` — show or apply updates for global npm and Bun packages; with `--include-mcp-venvs` also audits/upgrades pip packages in Python venv MCP servers.
 
-There is also a top-level `mac-sleep-investigate.sh` kept for convenience/backwards compatibility.
-
 ## MCP server
 
 This repo includes a small FastMCP server exposing the scripts as tools.
@@ -48,6 +46,46 @@ It exposes 11 tools in total:
 | `list_mcp_servers` | Audit Claude Desktop MCP server config |
 | `inspect_node_packages` | Node/Bun ecosystem audit and update report |
 | `update_node_packages` | Apply npm/bun updates (dry-run by default) |
+
+## Claude Desktop examples
+
+With the MCP server running and configured in Claude Desktop, you can ask:
+
+**System overview**
+- "Run a quick health check on my Mac."
+
+**Sleep & wake**
+- "Investigate why my Mac isn't sleeping."
+- "Check for sleep issues from the last 48 hours." *(uses `since` param)*
+
+**CPU & memory**
+- "Diagnose high CPU and memory pressure."
+- "Check CPU and memory from the last 2 hours." *(uses `since` param)*
+
+**Disk**
+- "Check my disk health and free space."
+- "Show verbose disk info including all partitions." *(uses `verbose` param)*
+
+**Network**
+- "Test my network connectivity and DNS."
+
+**Crashes**
+- "Show recent app crashes and panics."
+- "List crashes from the last 48 hours." *(uses `since` param)*
+
+**Battery** *(MacBook only)*
+- "Check my battery health and cycle count."
+
+**Startup items**
+- "List everything that launches at startup."
+
+**MCP server audit**
+- "Audit my Claude Desktop MCP server configuration."
+
+**Node / Bun packages**
+- "Audit my Node.js and Bun global packages."
+- "Check for npm and Bun package updates (dry-run)."
+- "Apply npm and Bun updates, including Python MCP venvs." *(uses `apply` + `include_mcp_venvs` params)*
 
 ## Usage
 
@@ -97,8 +135,8 @@ Some commands may require additional macOS permissions or may return partial out
 ## Development checks
 
 ```bash
-bash -n mac-sleep-investigate.sh scripts/*.sh
-shellcheck mac-sleep-investigate.sh scripts/*.sh
+bash -n scripts/*.sh
+shellcheck scripts/*.sh
 ```
 
 ## Privacy note
