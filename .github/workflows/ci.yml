@@ -27,12 +27,12 @@ jobs:
         run: ruff format --check mcp/
 
       - name: bash -n (syntax check)
-        run: bash -n mac-sleep-investigate.sh scripts/*.sh
+        run: bash -n scripts/*.sh
 
       - name: shellcheck
         run: |
           sudo apt-get install -y --no-install-recommends shellcheck
-          shellcheck --shell=bash mac-sleep-investigate.sh scripts/*.sh
+          shellcheck --shell=bash scripts/*.sh
 
   test:
     name: Test (macOS)
