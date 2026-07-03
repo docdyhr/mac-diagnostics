@@ -39,16 +39,46 @@ section() {
   echo "============================================================"
 }
 
+JOBS_DIR=$(mktemp -d "${TMPDIR:-/tmp}/mac-diag-jobs.XXXXXX")
+trap 'rm -rf "$JOBS_DIR"' EXIT
+JOB_FILES=()
+JOB_PIDS=()
+
+# Runs each check concurrently instead of sequentially so total wall time
+# is bounded by the slowest single command rather than their sum — 14
+# sequential ~30s-bounded checks (ping/nslookup/curl) can add up past the
+# MCP client's ~240s call timeout.
 run() {
   local title="$1"
   shift
+
+  local timeout_secs=15
+  case "$*" in
+    *"log show"*|*"pmset -g log"*) timeout_secs=35 ;;
+  esac
+
+  local outfile="$JOBS_DIR/${#JOB_FILES[@]}.txt"
+  JOB_FILES+=("$outfile")
+
   echo "Running: $title"
   {
     section "$title"
     echo "\$ $*"
     echo
-    timeout 30 "$@" 2>&1 || echo "Command timed out or failed: $*"
-  } | tee -a "$REPORT" >/dev/null
+    timeout "$timeout_secs" "$@" 2>&1 | tail -n 400 || echo "Command timed out or failed: $*"
+  } > "$outfile" &
+  JOB_PIDS+=("$!")
+}
+
+collect_jobs() {
+  local pid
+  for pid in "${JOB_PIDS[@]}"; do
+    wait "$pid" 2>/dev/null || true
+  done
+  local f
+  for f in "${JOB_FILES[@]}"; do
+    cat "$f" >> "$REPORT"
+  done
 }
 
 echo "Writing report to:"
@@ -102,6 +132,8 @@ run "Listening ports" \
 
 run "HTTP latency test (apple.com)" \
   bash -c "curl -s -o /dev/null -w 'HTTP %{http_code} — total %{time_total}s (DNS %{time_namelookup}s, connect %{time_connect}s, SSL %{time_appconnect}s)\n' --max-time 10 https://www.apple.com || echo 'curl failed'"
+
+collect_jobs
 
 cat <<EOF | tee -a "$REPORT" >/dev/null
 

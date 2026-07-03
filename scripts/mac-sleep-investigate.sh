@@ -63,9 +63,27 @@ section() {
   echo "============================================================"
 }
 
+JOBS_DIR=$(mktemp -d "${TMPDIR:-/tmp}/mac-diag-jobs.XXXXXX")
+trap 'rm -rf "$JOBS_DIR"' EXIT
+JOB_FILES=()
+JOB_PIDS=()
+
+# Runs each check concurrently in the background instead of sequentially —
+# a handful of `log show`/`pmset -g log` calls at 30-45s each add up to
+# minutes if run one after another, which blows past the MCP client's
+# ~240s call timeout. Running them in parallel bounds total wall time to
+# the slowest single command instead of the sum of all of them.
 run() {
   local title="$1"
   shift
+
+  local timeout_secs=20
+  case "$*" in
+    *"log show"*|*"pmset -g log"*) timeout_secs=35 ;;
+  esac
+
+  local outfile="$JOBS_DIR/${#JOB_FILES[@]}.txt"
+  JOB_FILES+=("$outfile")
 
   echo "Running: $title"
 
@@ -73,8 +91,20 @@ run() {
     section "$title"
     echo "\$ $*"
     echo
-    timeout 45 "$@" 2>&1 || echo "Command timed out or failed: $*"
-  } | tee -a "$REPORT" >/dev/null
+    timeout "$timeout_secs" "$@" 2>&1 | tail -n 400 || echo "Command timed out or failed: $*"
+  } > "$outfile" &
+  JOB_PIDS+=("$!")
+}
+
+collect_jobs() {
+  local pid
+  for pid in "${JOB_PIDS[@]}"; do
+    wait "$pid" 2>/dev/null || true
+  done
+  local f
+  for f in "${JOB_FILES[@]}"; do
+    cat "$f" >> "$REPORT"
+  done
 }
 
 echo "Writing report to:"
@@ -100,8 +130,20 @@ run "Thermal / power state" pmset -g thermlog
 run "Recent pmset sleep/wake/prevent/failure log" \
   bash -c "pmset -g log | grep -Ei 'sleep|wake|darkwake|prevent|failure|assertion|logout' | tail -300"
 
+# `log show --start/--end` requires seconds ("YYYY-MM-DD HH:MM:SS") and
+# silently fails to parse "YYYY-MM-DD HH:MM" — accept the shorter form
+# since --since/--until are documented as "2026-05-21 22:00" style.
+normalize_log_time() {
+  local t="$1"
+  if [[ "$t" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}$ ]]; then
+    echo "${t}:00"
+  else
+    echo "$t"
+  fi
+}
+
 if [[ -n "$UNTIL" ]]; then
-  LOG_TIME_ARGS=(--start "$SINCE" --end "$UNTIL")
+  LOG_TIME_ARGS=(--start "$(normalize_log_time "$SINCE")" --end "$(normalize_log_time "$UNTIL")")
 else
   LOG_TIME_ARGS=(--last "$SINCE")
 fi
@@ -137,6 +179,8 @@ run "Processes often responsible for keeping Macs awake" \
 if [[ "$VERBOSE" -eq 1 ]]; then
   run "Verbose pmset log tail" pmset -g log
 fi
+
+collect_jobs
 
 cat <<EOF | tee -a "$REPORT" >/dev/null
 

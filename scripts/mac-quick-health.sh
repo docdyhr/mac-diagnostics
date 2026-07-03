@@ -40,16 +40,40 @@ section() {
   echo "============================================================"
 }
 
+JOBS_DIR=$(mktemp -d "${TMPDIR:-/tmp}/mac-diag-jobs.XXXXXX")
+trap 'rm -rf "$JOBS_DIR"' EXIT
+JOB_FILES=()
+JOB_PIDS=()
+
+# Runs each check concurrently instead of sequentially — this script's
+# whole point is a fast <30s overview, and 12 sequential 15s-bounded
+# checks could otherwise take up to 3 minutes in the worst case.
 run() {
   local title="$1"
   shift
+
+  local outfile="$JOBS_DIR/${#JOB_FILES[@]}.txt"
+  JOB_FILES+=("$outfile")
+
   echo "Running: $title"
   {
     section "$title"
     echo "\$ $*"
     echo
-    timeout 15 "$@" 2>&1 || echo "Command timed out or failed: $*"
-  } | tee -a "$REPORT" >/dev/null
+    timeout 15 "$@" 2>&1 | tail -n 400 || echo "Command timed out or failed: $*"
+  } > "$outfile" &
+  JOB_PIDS+=("$!")
+}
+
+collect_jobs() {
+  local pid
+  for pid in "${JOB_PIDS[@]}"; do
+    wait "$pid" 2>/dev/null || true
+  done
+  local f
+  for f in "${JOB_FILES[@]}"; do
+    cat "$f" >> "$REPORT"
+  done
 }
 
 echo "Writing report to:"
@@ -93,6 +117,8 @@ run "Non-Apple launch services (count)" \
   bash -c "count=\$(launchctl list 2>/dev/null | grep -vc -E 'com\\.apple|^PID|^-' || echo 0); echo \"\$count third-party launch services loaded\""
 
 run "Thermal state" pmset -g thermlog
+
+collect_jobs
 
 cat <<EOF | tee -a "$REPORT" >/dev/null
 

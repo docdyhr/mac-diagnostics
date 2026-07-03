@@ -1,10 +1,16 @@
 """Smoke tests for mcp.runner."""
 
+import subprocess
 from unittest.mock import patch
 
 import pytest
 
-from mcp.runner import MAX_OUTPUT_BYTES, SCRIPTS_DIR, run_diagnostic
+from mcp.runner import (
+    MAX_OUTPUT_BYTES,
+    SCRIPT_TIMEOUT_SECS,
+    SCRIPTS_DIR,
+    run_diagnostic,
+)
 
 
 class TestScriptsDir:
@@ -80,3 +86,63 @@ class TestArgBuilding:
 class TestConstants:
     def test_max_output_bytes(self):
         assert MAX_OUTPUT_BYTES == 500_000
+
+    def test_script_timeout_has_margin_under_client_budget(self):
+        # The MCP client gives up on a tool call after ~240s. Our own timeout
+        # must fire well before that so a (possibly truncated) result can
+        # still make it back to the client instead of the call just hanging.
+        assert SCRIPT_TIMEOUT_SECS < 180
+
+
+class TestTimeoutHandling:
+    def test_timeout_returns_partial_output_instead_of_hanging(self):
+        class FakeProc:
+            returncode = None
+
+            def __init__(self):
+                self.calls = 0
+
+            def communicate(self, timeout=None):
+                self.calls += 1
+                if self.calls == 1:
+                    raise subprocess.TimeoutExpired(cmd="fake", timeout=timeout or 0)
+                return ("partial output", "")
+
+            def kill(self):
+                pass
+
+        fake_proc = FakeProc()
+        with (
+            patch("mcp.runner.Path.exists", return_value=True),
+            patch("mcp.runner.subprocess.Popen", return_value=fake_proc),
+        ):
+            result = run_diagnostic("mac-sleep-investigate.sh")
+
+        assert "partial output" in result
+        assert f"TIMED OUT after {SCRIPT_TIMEOUT_SECS}s" in result
+
+    def test_timeout_survives_hung_kill_communicate(self):
+        # Even the post-kill communicate() can itself hang (e.g. a
+        # grandchild process still holding the pipe open). That must not
+        # propagate as an unhandled exception / second hang.
+        class FakeProc:
+            returncode = None
+
+            def __init__(self):
+                self.calls = 0
+
+            def communicate(self, timeout=None):
+                self.calls += 1
+                raise subprocess.TimeoutExpired(cmd="fake", timeout=timeout or 0)
+
+            def kill(self):
+                pass
+
+        fake_proc = FakeProc()
+        with (
+            patch("mcp.runner.Path.exists", return_value=True),
+            patch("mcp.runner.subprocess.Popen", return_value=fake_proc),
+        ):
+            result = run_diagnostic("mac-sleep-investigate.sh")
+
+        assert f"TIMED OUT after {SCRIPT_TIMEOUT_SECS}s" in result

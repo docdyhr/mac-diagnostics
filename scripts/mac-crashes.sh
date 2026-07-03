@@ -46,16 +46,46 @@ section() {
   echo "============================================================"
 }
 
+JOBS_DIR=$(mktemp -d "${TMPDIR:-/tmp}/mac-diag-jobs.XXXXXX")
+trap 'rm -rf "$JOBS_DIR"' EXIT
+JOB_FILES=()
+JOB_PIDS=()
+
+# Runs each check concurrently instead of sequentially — several
+# `log show` calls at up to 45s each add up to minutes if run one after
+# another, which blows past the MCP client's ~240s call timeout. Running
+# them in parallel bounds total wall time to the slowest single command.
 run() {
   local title="$1"
   shift
+
+  local timeout_secs=20
+  case "$*" in
+    *"log show"*|*"pmset -g log"*) timeout_secs=35 ;;
+  esac
+
+  local outfile="$JOBS_DIR/${#JOB_FILES[@]}.txt"
+  JOB_FILES+=("$outfile")
+
   echo "Running: $title"
   {
     section "$title"
     echo "\$ $*"
     echo
-    timeout 45 "$@" 2>&1 || echo "Command timed out or failed: $*"
-  } | tee -a "$REPORT" >/dev/null
+    timeout "$timeout_secs" "$@" 2>&1 | tail -n 400 || echo "Command timed out or failed: $*"
+  } > "$outfile" &
+  JOB_PIDS+=("$!")
+}
+
+collect_jobs() {
+  local pid
+  for pid in "${JOB_PIDS[@]}"; do
+    wait "$pid" 2>/dev/null || true
+  done
+  local f
+  for f in "${JOB_FILES[@]}"; do
+    cat "$f" >> "$REPORT"
+  done
 }
 
 echo "Writing report to:"
@@ -102,6 +132,8 @@ run "Kernel panics from unified log" \
 run "Watchdog kills" \
   log show "${LOG_TIME_ARGS[@]}" --style syslog \
   --predicate 'eventMessage CONTAINS[c] "watchdog" OR eventMessage CONTAINS[c] "Watchdog"'
+
+collect_jobs
 
 cat <<EOF | tee -a "$REPORT" >/dev/null
 
