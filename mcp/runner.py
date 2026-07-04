@@ -3,6 +3,9 @@ from pathlib import Path
 
 SCRIPTS_DIR = Path(__file__).parent.parent / "scripts"
 MAX_OUTPUT_BYTES = 500_000
+# Well below the MCP client's ~240s call timeout, leaving margin for process
+# teardown and the round trip back through the client.
+SCRIPT_TIMEOUT_SECS = 90
 
 
 def run_diagnostic(script_name: str, **kwargs) -> str:
@@ -27,11 +30,16 @@ def run_diagnostic(script_name: str, **kwargs) -> str:
         text=True,
     )
     try:
-        out, err = proc.communicate(timeout=240)
+        out, err = proc.communicate(timeout=SCRIPT_TIMEOUT_SECS)
     except subprocess.TimeoutExpired:
         proc.kill()
-        out, _ = proc.communicate()
-        return (out or "") + "\n[TIMED OUT after 240s — partial report above]"
+        try:
+            out, _ = proc.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            out = ""
+        return (
+            out or ""
+        ) + f"\n[TIMED OUT after {SCRIPT_TIMEOUT_SECS}s — partial report above]"
 
     if proc.returncode != 0:
         raise RuntimeError(f"Script exited with code {proc.returncode}:\n{err.strip()}")
