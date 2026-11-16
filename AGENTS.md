@@ -1,0 +1,85 @@
+# AGENTS.md
+
+## Project
+
+`mac-diagnostics` — a set of macOS diagnostic bash scripts, plus a FastMCP
+server (`mac-diagnostics-mcp`) that exposes them as MCP tools for AI agents.
+
+## Commands
+
+Activate the venv first — the repo has its own `.venv`:
+
+```bash
+source .venv/bin/activate
+```
+
+| Task | Command |
+|---|---|
+| Tests | `pytest` |
+| Lint | `ruff check mac_diagnostics_mcp/ tests/` |
+| Format check | `ruff format --check mac_diagnostics_mcp/` |
+| Shell syntax | `bash -n mac_diagnostics_mcp/scripts/*.sh` |
+| Shell lint | `shellcheck --shell=bash mac_diagnostics_mcp/scripts/*.sh` |
+| Run the MCP server | `mac-diagnostics-mcp` (console script) or `python -m mac_diagnostics_mcp.server` |
+
+CI (`.github/workflows/ci.yml`) runs lint + shellcheck on ubuntu, and pytest
+plus a live script smoke test on macOS. Pre-commit hooks are configured in
+`.pre-commit-config.yaml`.
+
+## Architecture
+
+Two layers, deliberately thin:
+
+- `mac_diagnostics_mcp/scripts/*.sh` — the actual diagnostics. Each script is
+  standalone, takes `--stdout` plus optional flags, and prints a plain-text
+  report. These do all the real work and can be run directly without Python.
+- `mac_diagnostics_mcp/runner.py` — `run_diagnostic(script_name, **kwargs)`
+  shells out to a script (converting kwargs to CLI flags, dropping
+  `None`/`False`). `run_diagnostic_structured(...)` wraps that into the
+  dict the MCP tools return.
+- `mac_diagnostics_mcp/server.py` — one `@mcp.tool()` function per script,
+  plus `@mcp.prompt()` workflow prompts. Each tool is a docstring plus a
+  single `run_diagnostic_structured(...)` call; the docstring is what the
+  MCP client sees, so keep it accurate and useful.
+
+### The findings contract
+
+Every report ends with a `Machine-readable findings` section of lines like
+`FINDING:WARN:disk: boot volume / is 92% full`, emitted via `finding()` in
+`mac_diagnostics_mcp/scripts/lib-findings.sh`. `runner.extract_findings()`
+lifts them into the structured tool result (`status` / `findings` /
+`report`). When adding checks to a script, also add findings for anything
+actionable — agents read findings first and the prose report only for
+detail. Severity: `INFO` observation, `WARN` worth attention, `CRIT` act now.
+Blocks that parse `$REPORT` must collect into `FINDINGS=$(...)` and append
+afterwards (shellcheck SC2094: never read and append the same file in one
+block).
+
+### Things to know
+
+- **Bounded output and runtime are load-bearing.** `runner.py` caps scripts
+  at `SCRIPT_TIMEOUT_SECS = 90` and output at `MAX_OUTPUT_BYTES = 500_000`.
+  Both exist to stay under the MCP client's ~240s call timeout — a hung
+  script otherwise hangs the whole agent session. On timeout the runner
+  returns the partial report rather than raising. Don't remove these bounds.
+- **Tool annotations are load-bearing.** Every tool except
+  `update_node_packages` is annotated `readOnlyHint=True` so clients can
+  auto-approve it. `update_node_packages(apply=True)` mutates the system and
+  is additionally gated behind the `MAC_DIAG_ALLOW_MUTATIONS=1` env var at
+  runtime — keep both guards when touching that tool.
+- **Report folders: Desktop for humans, temp dir for agents.** In `--stdout`
+  mode scripts write to a `mktemp -d` dir; without it they write a
+  timestamped folder on `~/Desktop`. `--out` always wins. Don't revert this —
+  an agent calling tools in a loop must not fill the user's Desktop.
+- **Package name is `mac_diagnostics_mcp`, not `mcp`.** The old `mcp/`
+  package shadowed the official `mcp` SDK whenever the repo root was on
+  `sys.path`. Scripts ship inside the wheel as package data
+  (`[tool.setuptools.package-data]`) so `uvx mac-diagnostics-mcp` works
+  without a checkout.
+- **Adding a tool** means: write `mac_diagnostics_mcp/scripts/mac-<thing>.sh`
+  (support `--stdout`, emit findings), add a `@mcp.tool()` wrapper in
+  `server.py` with the right annotations, and update the tool table in
+  `README.md`.
+- Tests cover `runner.py` and the server interface (`tests/test_server.py`);
+  the shell scripts are checked by `bash -n`, shellcheck, and the CI smoke
+  job rather than by unit tests.

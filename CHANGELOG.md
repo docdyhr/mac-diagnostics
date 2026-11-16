@@ -5,6 +5,47 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-11-16
+
+### Changed
+- **Package renamed `mcp/` → `mac_diagnostics_mcp/`**, and the scripts moved
+  inside it (`mac_diagnostics_mcp/scripts/`). The old `mcp` package shadowed
+  the official `mcp` SDK whenever the repo root was on `sys.path`, breaking
+  `fastmcp` imports (e.g. under pytest). The server is now a proper package
+  with a console entry point: `mac-diagnostics-mcp`. Scripts ship inside the
+  wheel, so `uvx mac-diagnostics-mcp` works without a repo checkout.
+- **MCP tools return structured output.** Each tool now returns a dict with
+  `status` (`ok`/`info`/`warn`/`crit`), a machine-readable `findings` list,
+  `timed_out` / `truncated` flags, and the full prose `report` — agents can
+  react to findings deterministically instead of parsing report text.
+- **`--stdout` mode no longer writes report folders to `~/Desktop`.** Scripts
+  default to a `mktemp -d` dir when invoked with `--stdout` (i.e. by the MCP
+  server); the Desktop default only applies to interactive use, and `--out`
+  still always wins. Progress chatter moved to stderr so tool output is just
+  the report.
+- `list_mcp_servers` / `mac-mcp-servers.sh` no longer exits early when the
+  Claude Desktop config is missing, and now also detects MCP configs for
+  Claude Code, Cursor, VS Code, and Windsurf.
+- `CLAUDE.md` slimmed to a pointer; project guidance now lives in
+  `AGENTS.md` (cross-agent standard).
+
+### Added
+- **Machine-readable findings.** Every report ends with a
+  `Machine-readable findings` section (`FINDING:<SEVERITY>:<domain>: msg`,
+  via `scripts/lib-findings.sh`), lifted into structured tool output by
+  `runner.extract_findings()`.
+- **MCP tool annotations**: all read-only tools carry
+  `readOnlyHint=True, destructiveHint=False` so clients can auto-approve
+  them; `update_node_packages` is annotated destructive.
+- **Mutation guard**: `update_node_packages(apply=True)` is refused unless
+  the server was started with `MAC_DIAG_ALLOW_MUTATIONS=1`.
+- **MCP prompts**: `diagnose_slow_mac`, `investigate_sleep_issues`, and
+  `weekly_maintenance` encode the multi-tool workflows.
+- `tests/test_server.py` — in-process client tests covering tool
+  registration, annotations, prompts, and the mutation guard.
+- CI smoke job on macOS that actually runs every script with `--stdout` and
+  asserts a report header and the findings section.
+
 ### Fixed
 - `investigate_sleep` (and every other MCP diagnostic tool) could hang for
   the full 4-minute client timeout with no result. Root causes:
@@ -55,5 +96,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   240 s timeout and 500 KB output cap.
 - Top-level `mac-sleep-investigate.sh` for backwards-compatible invocation.
 
-[Unreleased]: https://github.com/docdyhr/mac-diagnostics/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/docdyhr/mac-diagnostics/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/docdyhr/mac-diagnostics/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/docdyhr/mac-diagnostics/releases/tag/v0.1.0
