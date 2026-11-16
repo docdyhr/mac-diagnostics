@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# shellcheck source=mac_diagnostics_mcp/scripts/lib-findings.sh
+source "$(dirname "$0")/lib-findings.sh"
+
 SINCE="12h"
 UNTIL=""
 STDOUT_MODE=0
-OUTDIR="$HOME/Desktop/mac-sleep-investigation-$(date +%Y%m%d-%H%M%S)"
+OUTDIR=""
 VERBOSE=0
 
 usage() {
@@ -52,6 +55,19 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# Resolve the output directory after arg parsing. With --stdout (i.e. when
+# the MCP server calls us) default to a temp dir — an agent calling these
+# tools repeatedly must not fill the user's Desktop with report folders.
+# An explicit --out always wins.
+if [[ -z "$OUTDIR" ]]; then
+  if [[ "$STDOUT_MODE" -eq 1 ]]; then
+    OUTDIR=$(mktemp -d "${TMPDIR:-/tmp}/mac-sleep-investigation.XXXXXX")
+  else
+    OUTDIR="$HOME/Desktop/mac-sleep-investigation-$(date +%Y%m%d-%H%M%S)"
+  fi
+fi
+
+
 mkdir -p "$OUTDIR"
 
 REPORT="$OUTDIR/report.txt"
@@ -85,7 +101,7 @@ run() {
   local outfile="$JOBS_DIR/${#JOB_FILES[@]}.txt"
   JOB_FILES+=("$outfile")
 
-  echo "Running: $title"
+  echo "Running: $title" >&2
 
   {
     section "$title"
@@ -107,9 +123,7 @@ collect_jobs() {
   done
 }
 
-echo "Writing report to:"
-echo "$REPORT"
-echo
+echo "Writing report to: $REPORT" >&2
 
 {
   echo "macOS Sleep / Wake Investigation Report"
@@ -182,6 +196,33 @@ fi
 
 collect_jobs
 
+# Machine-readable findings for agent consumers, parsed from the report.
+FINDINGS=$(
+  section "Machine-readable findings"
+
+  blockers=0
+  for assertion in PreventUserIdleSystemSleep PreventSystemSleep PreventUserIdleDisplaySleep; do
+    if grep -qE "${assertion}[[:space:]]+1" "$REPORT"; then
+      finding WARN sleep "${assertion} is active — something is keeping the Mac awake"
+      blockers=$((blockers + 1))
+    fi
+  done
+  if (( blockers == 0 )); then
+    finding INFO sleep "no active sleep-prevention assertions right now"
+  fi
+
+  wakes=$(grep -c 'Wake reason:' "$REPORT" || true)
+  if [[ "$wakes" =~ ^[0-9]+$ ]] && (( wakes > 0 )); then
+    finding INFO sleep "${wakes} wake-reason event(s) in the ${SINCE} window"
+  fi
+
+  if grep -qiE 'caffeinate|PreventUserIdleSystemSleep' "$REPORT" && grep -qi 'caffeinate' "$REPORT"; then
+    finding INFO sleep "caffeinate appears in the assertions — a process requested wakefulness"
+  fi
+)
+printf '%s
+' "$FINDINGS" >> "$REPORT"
+
 cat <<EOF | tee -a "$REPORT" >/dev/null
 
 ============================================================
@@ -220,7 +261,10 @@ Suggested interpretation
 
 EOF
 
-[[ "$STDOUT_MODE" -eq 1 ]] && cat "$REPORT"
-echo "Done."
-echo "Report saved to:"
-echo "$REPORT"
+if [[ "$STDOUT_MODE" -eq 1 ]]; then
+  cat "$REPORT"
+else
+  echo "Done."
+  echo "Report saved to:"
+  echo "$REPORT"
+fi

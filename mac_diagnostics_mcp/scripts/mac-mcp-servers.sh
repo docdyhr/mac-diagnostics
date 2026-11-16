@@ -1,17 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# shellcheck source=mac_diagnostics_mcp/scripts/lib-findings.sh
+source "$(dirname "$0")/lib-findings.sh"
+
 STDOUT_MODE=0
-OUTDIR="$HOME/Desktop/mac-mcp-servers-$(date +%Y%m%d-%H%M%S)"
+OUTDIR=""
 CONFIG="$HOME/Library/Application Support/Claude/claude_desktop_config.json"
 
 usage() {
   cat <<EOF
 mac-mcp-servers.sh
 
-Audit all MCP servers configured in Claude Desktop.
-Parses ~/Library/Application Support/Claude/claude_desktop_config.json and
-reports server types, path health, and env var keys (values are redacted).
+Audit MCP server configs across clients. Deep-audits Claude Desktop
+(~/Library/Application Support/Claude/claude_desktop_config.json): server
+types, path health, and env var keys (values are redacted). Also detects
+server configs for Claude Code, Cursor, VS Code, and Windsurf.
 
 Usage:
   $0 [options]
@@ -32,6 +36,19 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# Resolve the output directory after arg parsing. With --stdout (i.e. when
+# the MCP server calls us) default to a temp dir — an agent calling these
+# tools repeatedly must not fill the user's Desktop with report folders.
+# An explicit --out always wins.
+if [[ -z "$OUTDIR" ]]; then
+  if [[ "$STDOUT_MODE" -eq 1 ]]; then
+    OUTDIR=$(mktemp -d "${TMPDIR:-/tmp}/mac-mcp-servers.XXXXXX")
+  else
+    OUTDIR="$HOME/Desktop/mac-mcp-servers-$(date +%Y%m%d-%H%M%S)"
+  fi
+fi
+
+
 mkdir -p "$OUTDIR"
 REPORT="$OUTDIR/report.txt"
 
@@ -42,9 +59,7 @@ section() {
   echo "============================================================"
 }
 
-echo "Writing report to:"
-echo "$REPORT"
-echo
+echo "Writing report to: $REPORT" >&2
 
 {
   echo "macOS MCP Server Audit Report"
@@ -57,24 +72,20 @@ echo
 
 if [[ ! -f "$CONFIG" ]]; then
   {
-    section "ERROR: Claude Desktop config not found"
+    section "Claude Desktop config not found"
     echo "Expected: $CONFIG"
-    echo "Claude Desktop may not be installed or has never been launched."
+    echo "Claude Desktop may not be installed — skipping the deep audit."
   } | tee -a "$REPORT" >/dev/null
-  [[ "$STDOUT_MODE" -eq 1 ]] && cat "$REPORT"
-  echo "Done."
-  echo "Report saved to:"
-  echo "$REPORT"
-  exit 0
 fi
 
-echo "Running: config file info"
+if [[ -f "$CONFIG" ]]; then
+echo "Running: config file info" >&2
 {
   section "Claude Desktop config file info"
   ls -la "$CONFIG"
 } | tee -a "$REPORT" >/dev/null
 
-echo "Running: server overview"
+echo "Running: server overview" >&2
 {
   section "MCP servers overview (name | type | command | first-arg)"
   python3 << 'PYEOF'
@@ -135,7 +146,7 @@ for name in sorted(servers):
 PYEOF
 } | tee -a "$REPORT" >/dev/null
 
-echo "Running: Python venv health checks"
+echo "Running: Python venv health checks" >&2
 {
   section "Health check: Python venv servers"
   python3 << 'PYEOF'
@@ -187,7 +198,7 @@ if not found:
 PYEOF
 } | tee -a "$REPORT" >/dev/null
 
-echo "Running: npx health checks"
+echo "Running: npx health checks" >&2
 {
   section "Health check: npx servers"
   python3 << 'PYEOF'
@@ -223,7 +234,7 @@ if not found:
 PYEOF
 } | tee -a "$REPORT" >/dev/null
 
-echo "Running: uvx health checks"
+echo "Running: uvx health checks" >&2
 {
   section "Health check: uvx servers"
   python3 << 'PYEOF'
@@ -269,7 +280,7 @@ if not found:
 PYEOF
 } | tee -a "$REPORT" >/dev/null
 
-echo "Running: docker and ssh health checks"
+echo "Running: docker and ssh health checks" >&2
 {
   section "Health check: docker and ssh servers"
   echo "docker: $(which docker 2>/dev/null || echo 'NOT FOUND')"
@@ -307,7 +318,7 @@ if not found:
 PYEOF
 } | tee -a "$REPORT" >/dev/null
 
-echo "Running: env var key names"
+echo "Running: env var key names" >&2
 {
   section "Environment variable names configured (values redacted)"
   python3 << 'PYEOF'
@@ -337,6 +348,42 @@ for name in sorted(servers):
 
 if not found:
     print("No servers have env vars configured.")
+PYEOF
+} | tee -a "$REPORT" >/dev/null
+fi  # end of Claude Desktop deep audit
+
+# Other MCP clients (Claude Code, Cursor, VS Code) store server config in
+# their own files — list them so the audit isn't Claude-Desktop-only.
+echo "Running: other MCP client configs" >&2
+{
+  section "Other MCP client configs detected"
+  python3 << 'PYEOF'
+import json, os
+
+candidates = [
+    ("Claude Code", "~/.claude.json"),
+    ("Cursor", "~/.cursor/mcp.json"),
+    ("VS Code", "~/Library/Application Support/Code/User/mcp.json"),
+    ("Windsurf", "~/.codeium/windsurf/mcp_config.json"),
+]
+
+found_any = False
+for client, path in candidates:
+    full = os.path.expanduser(path)
+    if not os.path.isfile(full):
+        continue
+    found_any = True
+    try:
+        with open(full) as f:
+            data = json.load(f)
+        servers = data.get("mcpServers") or data.get("mcp", {}).get("servers") or {}
+        names = ", ".join(sorted(servers)) or "(none)"
+        print(f"{client}: {len(servers)} server(s) — {names}")
+    except Exception as e:
+        print(f"{client}: config exists but could not be parsed ({e})")
+
+if not found_any:
+    print("No other MCP client configs found.")
 PYEOF
 } | tee -a "$REPORT" >/dev/null
 
@@ -371,7 +418,35 @@ To reload servers after editing config:
 
 INTERP
 
-[[ "$STDOUT_MODE" -eq 1 ]] && cat "$REPORT"
-echo "Done."
-echo "Report saved to:"
-echo "$REPORT"
+# Machine-readable findings for agent consumers, parsed from the report.
+FINDINGS=$(
+  section "Machine-readable findings"
+
+  if [[ ! -f "$CONFIG" ]]; then
+    finding WARN mcp "Claude Desktop config not found — deep audit skipped"
+  else
+    total=$(grep -oE 'Total servers: [0-9]+' "$REPORT" | grep -oE '[0-9]+' | head -1 || true)
+    [[ -n "$total" ]] && finding INFO mcp "${total} MCP servers configured in Claude Desktop"
+
+    missing=$(grep -c '\[MISSING\]' "$REPORT" || true)
+    if (( missing > 0 )); then
+      finding WARN mcp "${missing} broken path reference(s) — servers will fail to start"
+    else
+      finding INFO mcp "no broken path references found"
+    fi
+  fi
+
+  other_clients=$(grep -cE '^(Claude Code|Cursor|VS Code|Windsurf): [0-9]+ server' "$REPORT" || true)
+  (( other_clients > 0 )) && finding INFO mcp "${other_clients} other MCP client config(s) detected (Claude Code/Cursor/VS Code/Windsurf)"
+  true
+)
+printf '%s
+' "$FINDINGS" >> "$REPORT"
+
+if [[ "$STDOUT_MODE" -eq 1 ]]; then
+  cat "$REPORT"
+else
+  echo "Done."
+  echo "Report saved to:"
+  echo "$REPORT"
+fi

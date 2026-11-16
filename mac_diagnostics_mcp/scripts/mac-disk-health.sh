@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# shellcheck source=mac_diagnostics_mcp/scripts/lib-findings.sh
+source "$(dirname "$0")/lib-findings.sh"
+
 STDOUT_MODE=0
 VERBOSE=0
-OUTDIR="$HOME/Desktop/mac-disk-health-$(date +%Y%m%d-%H%M%S)"
+OUTDIR=""
 
 usage() {
   cat <<EOF
@@ -31,6 +34,19 @@ while [[ $# -gt 0 ]]; do
     *) echo "Unknown option: $1"; usage; exit 1 ;;
   esac
 done
+
+# Resolve the output directory after arg parsing. With --stdout (i.e. when
+# the MCP server calls us) default to a temp dir — an agent calling these
+# tools repeatedly must not fill the user's Desktop with report folders.
+# An explicit --out always wins.
+if [[ -z "$OUTDIR" ]]; then
+  if [[ "$STDOUT_MODE" -eq 1 ]]; then
+    OUTDIR=$(mktemp -d "${TMPDIR:-/tmp}/mac-disk-health.XXXXXX")
+  else
+    OUTDIR="$HOME/Desktop/mac-disk-health-$(date +%Y%m%d-%H%M%S)"
+  fi
+fi
+
 
 mkdir -p "$OUTDIR"
 REPORT="$OUTDIR/report.txt"
@@ -63,7 +79,7 @@ run() {
   local outfile="$JOBS_DIR/${#JOB_FILES[@]}.txt"
   JOB_FILES+=("$outfile")
 
-  echo "Running: $title"
+  echo "Running: $title" >&2
   {
     section "$title"
     echo "\$ $*"
@@ -84,9 +100,7 @@ collect_jobs() {
   done
 }
 
-echo "Writing report to:"
-echo "$REPORT"
-echo
+echo "Writing report to: $REPORT" >&2
 
 {
   echo "macOS Disk Health Diagnostic Report"
@@ -134,6 +148,39 @@ fi
 
 collect_jobs
 
+# Machine-readable findings for agent consumers, parsed from the report.
+FINDINGS=$(
+  section "Machine-readable findings"
+
+  if grep -q 'SMART Status: Failing' "$REPORT"; then
+    finding CRIT disk "a disk reports SMART Status: Failing — back up immediately"
+  elif grep -q 'SMART Status: Verified' "$REPORT"; then
+    finding INFO disk "SMART status verified on all checked disks"
+  fi
+
+  disk_pct=$(df -H / | awk 'NR==2 {gsub(/%/, "", $5); print $5}')
+  if [[ "$disk_pct" =~ ^[0-9]+$ ]]; then
+    if (( disk_pct >= 95 )); then
+      finding CRIT disk "boot volume / is ${disk_pct}% full"
+    elif (( disk_pct >= 85 )); then
+      finding WARN disk "boot volume / is ${disk_pct}% full"
+    else
+      finding INFO disk "boot volume / is ${disk_pct}% full"
+    fi
+  fi
+
+  snapshots=$(tmutil listlocalsnapshots / 2>/dev/null | grep -c 'com.apple.TimeMachine' || true)
+  if [[ "$snapshots" =~ ^[0-9]+$ ]] && (( snapshots > 0 )); then
+    finding INFO disk "${snapshots} local Time Machine snapshot(s) present (auto-managed)"
+  fi
+
+  if grep -q 'No Time Machine backup found' "$REPORT"; then
+    finding WARN backup "no Time Machine backup found — data is not being backed up"
+  fi
+)
+printf '%s
+' "$FINDINGS" >> "$REPORT"
+
 cat <<EOF | tee -a "$REPORT" >/dev/null
 
 ============================================================
@@ -171,7 +218,10 @@ Suggested interpretation
 
 EOF
 
-[[ "$STDOUT_MODE" -eq 1 ]] && cat "$REPORT"
-echo "Done."
-echo "Report saved to:"
-echo "$REPORT"
+if [[ "$STDOUT_MODE" -eq 1 ]]; then
+  cat "$REPORT"
+else
+  echo "Done."
+  echo "Report saved to:"
+  echo "$REPORT"
+fi

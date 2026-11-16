@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# shellcheck source=mac_diagnostics_mcp/scripts/lib-findings.sh
+source "$(dirname "$0")/lib-findings.sh"
+
 STDOUT_MODE=0
-OUTDIR="$HOME/Desktop/mac-quick-health-$(date +%Y%m%d-%H%M%S)"
+OUTDIR=""
 
 usage() {
   cat <<EOF
@@ -30,6 +33,19 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# Resolve the output directory after arg parsing. With --stdout (i.e. when
+# the MCP server calls us) default to a temp dir — an agent calling these
+# tools repeatedly must not fill the user's Desktop with report folders.
+# An explicit --out always wins.
+if [[ -z "$OUTDIR" ]]; then
+  if [[ "$STDOUT_MODE" -eq 1 ]]; then
+    OUTDIR=$(mktemp -d "${TMPDIR:-/tmp}/mac-quick-health.XXXXXX")
+  else
+    OUTDIR="$HOME/Desktop/mac-quick-health-$(date +%Y%m%d-%H%M%S)"
+  fi
+fi
+
+
 mkdir -p "$OUTDIR"
 REPORT="$OUTDIR/report.txt"
 
@@ -55,7 +71,7 @@ run() {
   local outfile="$JOBS_DIR/${#JOB_FILES[@]}.txt"
   JOB_FILES+=("$outfile")
 
-  echo "Running: $title"
+  echo "Running: $title" >&2
   {
     section "$title"
     echo "\$ $*"
@@ -76,9 +92,7 @@ collect_jobs() {
   done
 }
 
-echo "Writing report to:"
-echo "$REPORT"
-echo
+echo "Writing report to: $REPORT" >&2
 
 {
   echo "macOS Quick Health Check"
@@ -120,6 +134,59 @@ run "Thermal state" pmset -g thermlog
 
 collect_jobs
 
+# Machine-readable findings for agent consumers, parsed from cheap live
+# commands and from the collected report — never from prose interpretation.
+FINDINGS=$(
+  section "Machine-readable findings"
+
+  disk_pct=$(df -H / | awk 'NR==2 {gsub(/%/, "", $5); print $5}')
+  if [[ "$disk_pct" =~ ^[0-9]+$ ]]; then
+    if (( disk_pct >= 95 )); then
+      finding CRIT disk "boot volume / is ${disk_pct}% full"
+    elif (( disk_pct >= 85 )); then
+      finding WARN disk "boot volume / is ${disk_pct}% full"
+    else
+      finding INFO disk "boot volume / is ${disk_pct}% full"
+    fi
+  fi
+
+  mem_free_pct=$(memory_pressure 2>/dev/null | grep -oE 'free percentage: +[0-9]+%' | grep -oE '[0-9]+' || true)
+  if [[ -n "$mem_free_pct" ]]; then
+    if (( mem_free_pct < 10 )); then
+      finding CRIT memory "system-wide memory free is ${mem_free_pct}% — severe memory pressure"
+    elif (( mem_free_pct < 30 )); then
+      finding WARN memory "system-wide memory free is ${mem_free_pct}%"
+    else
+      finding INFO memory "system-wide memory free is ${mem_free_pct}%"
+    fi
+  fi
+
+  swap_used=$(sysctl -n vm.swapusage 2>/dev/null | awk -F'used = ' '{print $2}' | awk '{print $1}' | tr -d 'M' | cut -d. -f1)
+  if [[ "$swap_used" =~ ^[0-9]+$ ]] && (( swap_used > 1024 )); then
+    finding WARN memory "swap in use: ${swap_used} MB"
+  fi
+
+  if grep -q "Network: UNREACHABLE" "$REPORT"; then
+    finding CRIT network "no outbound connectivity (ping 1.1.1.1 failed)"
+  fi
+
+  crashes_found=$(grep -oE '[0-9]+ crash report' "$REPORT" | grep -oE '^[0-9]+' | head -1 || true)
+  if [[ "$crashes_found" =~ ^[0-9]+$ ]] && (( crashes_found >= 5 )); then
+    finding WARN crashes "${crashes_found} recent crash report(s) in ~/Library/Logs/DiagnosticReports"
+  fi
+
+  if grep -qE 'PreventUserIdleSystemSleep[[:space:]]+1' "$REPORT"; then
+    finding WARN sleep "a process is actively preventing system sleep (see pmset assertions)"
+  fi
+
+  cpu_limit=$(grep -oE 'CPU_Speed_Limit[[:space:]]*=[[:space:]]*[0-9]+' "$REPORT" | grep -oE '[0-9]+$' | head -1 || true)
+  if [[ "$cpu_limit" =~ ^[0-9]+$ ]] && (( cpu_limit < 100 )); then
+    finding WARN thermal "CPU speed limited to ${cpu_limit}% — thermal throttling in effect"
+  fi
+)
+printf '%s
+' "$FINDINGS" >> "$REPORT"
+
 cat <<EOF | tee -a "$REPORT" >/dev/null
 
 ============================================================
@@ -140,7 +207,10 @@ Or in Claude Desktop: ask Claude to "investigate [problem]" using the MCP tools.
 
 EOF
 
-[[ "$STDOUT_MODE" -eq 1 ]] && cat "$REPORT"
-echo "Done."
-echo "Report saved to:"
-echo "$REPORT"
+if [[ "$STDOUT_MODE" -eq 1 ]]; then
+  cat "$REPORT"
+else
+  echo "Done."
+  echo "Report saved to:"
+  echo "$REPORT"
+fi

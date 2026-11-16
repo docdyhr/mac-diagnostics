@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# shellcheck source=mac_diagnostics_mcp/scripts/lib-findings.sh
+source "$(dirname "$0")/lib-findings.sh"
+
 STDOUT_MODE=0
 SINCE="1h"
-OUTDIR="$HOME/Desktop/mac-cpu-memory-$(date +%Y%m%d-%H%M%S)"
+OUTDIR=""
 
 usage() {
   cat <<EOF
@@ -36,6 +39,19 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# Resolve the output directory after arg parsing. With --stdout (i.e. when
+# the MCP server calls us) default to a temp dir — an agent calling these
+# tools repeatedly must not fill the user's Desktop with report folders.
+# An explicit --out always wins.
+if [[ -z "$OUTDIR" ]]; then
+  if [[ "$STDOUT_MODE" -eq 1 ]]; then
+    OUTDIR=$(mktemp -d "${TMPDIR:-/tmp}/mac-cpu-memory.XXXXXX")
+  else
+    OUTDIR="$HOME/Desktop/mac-cpu-memory-$(date +%Y%m%d-%H%M%S)"
+  fi
+fi
+
+
 mkdir -p "$OUTDIR"
 REPORT="$OUTDIR/report.txt"
 
@@ -67,7 +83,7 @@ run() {
   local outfile="$JOBS_DIR/${#JOB_FILES[@]}.txt"
   JOB_FILES+=("$outfile")
 
-  echo "Running: $title"
+  echo "Running: $title" >&2
   {
     section "$title"
     echo "\$ $*"
@@ -88,9 +104,7 @@ collect_jobs() {
   done
 }
 
-echo "Writing report to:"
-echo "$REPORT"
-echo
+echo "Writing report to: $REPORT" >&2
 
 {
   echo "macOS CPU / Memory Diagnostic Report"
@@ -138,6 +152,40 @@ run "Thermal state (pmset)" \
 
 collect_jobs
 
+# Machine-readable findings for agent consumers, parsed from the report.
+FINDINGS=$(
+  section "Machine-readable findings"
+
+  mem_free_pct=$(grep -oE 'free percentage: +[0-9]+%' "$REPORT" | grep -oE '[0-9]+' | head -1 || true)
+  if [[ -n "$mem_free_pct" ]]; then
+    if (( mem_free_pct < 10 )); then
+      finding CRIT memory "system-wide memory free is ${mem_free_pct}% — severe memory pressure"
+    elif (( mem_free_pct < 30 )); then
+      finding WARN memory "system-wide memory free is ${mem_free_pct}%"
+    else
+      finding INFO memory "system-wide memory free is ${mem_free_pct}%"
+    fi
+  fi
+
+  swap_used=$(grep -oE 'used = [0-9.]+M' "$REPORT" | grep -oE '[0-9.]+' | head -1 | cut -d. -f1 || true)
+  if [[ "$swap_used" =~ ^[0-9]+$ ]] && (( swap_used > 1024 )); then
+    finding WARN memory "swap in use: ${swap_used} MB"
+  fi
+
+  cpu_limit=$(grep -oE 'CPU_Speed_Limit[[:space:]]*=[[:space:]]*[0-9]+' "$REPORT" | grep -oE '[0-9]+$' | head -1 || true)
+  if [[ "$cpu_limit" =~ ^[0-9]+$ ]] && (( cpu_limit < 100 )); then
+    finding WARN thermal "CPU speed limited to ${cpu_limit}% — thermal throttling in effect"
+  fi
+
+  top_cpu=$(ps -arcwwwxo '%cpu command' 2>/dev/null | awk 'NR==2 {print $1}' | cut -d. -f1)
+  top_proc=$(ps -arcwwwxo 'command' 2>/dev/null | awk 'NR==2 {print $1}')
+  if [[ "$top_cpu" =~ ^[0-9]+$ ]] && (( top_cpu >= 100 )); then
+    finding WARN cpu "top process ${top_proc} is using ${top_cpu}% CPU"
+  fi
+)
+printf '%s
+' "$FINDINGS" >> "$REPORT"
+
 cat <<EOF | tee -a "$REPORT" >/dev/null
 
 ============================================================
@@ -178,7 +226,10 @@ Suggested interpretation
 
 EOF
 
-[[ "$STDOUT_MODE" -eq 1 ]] && cat "$REPORT"
-echo "Done."
-echo "Report saved to:"
-echo "$REPORT"
+if [[ "$STDOUT_MODE" -eq 1 ]]; then
+  cat "$REPORT"
+else
+  echo "Done."
+  echo "Report saved to:"
+  echo "$REPORT"
+fi

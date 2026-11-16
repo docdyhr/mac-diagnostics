@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# shellcheck source=mac_diagnostics_mcp/scripts/lib-findings.sh
+source "$(dirname "$0")/lib-findings.sh"
+
 STDOUT_MODE=0
-OUTDIR="$HOME/Desktop/mac-startup-items-$(date +%Y%m%d-%H%M%S)"
+OUTDIR=""
 
 usage() {
   cat <<EOF
@@ -28,6 +31,19 @@ while [[ $# -gt 0 ]]; do
     *) echo "Unknown option: $1"; usage; exit 1 ;;
   esac
 done
+
+# Resolve the output directory after arg parsing. With --stdout (i.e. when
+# the MCP server calls us) default to a temp dir — an agent calling these
+# tools repeatedly must not fill the user's Desktop with report folders.
+# An explicit --out always wins.
+if [[ -z "$OUTDIR" ]]; then
+  if [[ "$STDOUT_MODE" -eq 1 ]]; then
+    OUTDIR=$(mktemp -d "${TMPDIR:-/tmp}/mac-startup-items.XXXXXX")
+  else
+    OUTDIR="$HOME/Desktop/mac-startup-items-$(date +%Y%m%d-%H%M%S)"
+  fi
+fi
+
 
 mkdir -p "$OUTDIR"
 REPORT="$OUTDIR/report.txt"
@@ -60,7 +76,7 @@ run() {
   local outfile="$JOBS_DIR/${#JOB_FILES[@]}.txt"
   JOB_FILES+=("$outfile")
 
-  echo "Running: $title"
+  echo "Running: $title" >&2
   {
     section "$title"
     echo "\$ $*"
@@ -81,9 +97,7 @@ collect_jobs() {
   done
 }
 
-echo "Writing report to:"
-echo "$REPORT"
-echo
+echo "Writing report to: $REPORT" >&2
 
 {
   echo "macOS Startup Items Diagnostic Report"
@@ -119,6 +133,24 @@ run "Processes often responsible for keeping Macs awake" \
 
 collect_jobs
 
+# Machine-readable findings for agent consumers.
+FINDINGS=$(
+  section "Machine-readable findings"
+
+  third_party=$(launchctl list 2>/dev/null | grep -viE 'com\.apple|^PID|^-' | grep -c . || true)
+  finding INFO startup "${third_party} non-Apple launch services currently loaded"
+
+  user_agents=$(find ~/Library/LaunchAgents -maxdepth 1 -type f -name '*.plist' 2>/dev/null | wc -l | tr -d ' ')
+  sys_daemons=$(find /Library/LaunchDaemons -maxdepth 1 -type f -name '*.plist' 2>/dev/null | wc -l | tr -d ' ')
+  finding INFO startup "${user_agents} user LaunchAgents, ${sys_daemons} system LaunchDaemons installed"
+
+  if (( sys_daemons > 10 )); then
+    finding WARN startup "${sys_daemons} system LaunchDaemons is a lot — review what needs root at boot"
+  fi
+)
+printf '%s
+' "$FINDINGS" >> "$REPORT"
+
 cat <<EOF | tee -a "$REPORT" >/dev/null
 
 ============================================================
@@ -153,7 +185,10 @@ Suggested interpretation
 
 EOF
 
-[[ "$STDOUT_MODE" -eq 1 ]] && cat "$REPORT"
-echo "Done."
-echo "Report saved to:"
-echo "$REPORT"
+if [[ "$STDOUT_MODE" -eq 1 ]]; then
+  cat "$REPORT"
+else
+  echo "Done."
+  echo "Report saved to:"
+  echo "$REPORT"
+fi

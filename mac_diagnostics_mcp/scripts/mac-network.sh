@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# shellcheck source=mac_diagnostics_mcp/scripts/lib-findings.sh
+source "$(dirname "$0")/lib-findings.sh"
+
 STDOUT_MODE=0
-OUTDIR="$HOME/Desktop/mac-network-$(date +%Y%m%d-%H%M%S)"
+OUTDIR=""
 
 usage() {
   cat <<EOF
@@ -28,6 +31,19 @@ while [[ $# -gt 0 ]]; do
     *) echo "Unknown option: $1"; usage; exit 1 ;;
   esac
 done
+
+# Resolve the output directory after arg parsing. With --stdout (i.e. when
+# the MCP server calls us) default to a temp dir — an agent calling these
+# tools repeatedly must not fill the user's Desktop with report folders.
+# An explicit --out always wins.
+if [[ -z "$OUTDIR" ]]; then
+  if [[ "$STDOUT_MODE" -eq 1 ]]; then
+    OUTDIR=$(mktemp -d "${TMPDIR:-/tmp}/mac-network.XXXXXX")
+  else
+    OUTDIR="$HOME/Desktop/mac-network-$(date +%Y%m%d-%H%M%S)"
+  fi
+fi
+
 
 mkdir -p "$OUTDIR"
 REPORT="$OUTDIR/report.txt"
@@ -60,7 +76,7 @@ run() {
   local outfile="$JOBS_DIR/${#JOB_FILES[@]}.txt"
   JOB_FILES+=("$outfile")
 
-  echo "Running: $title"
+  echo "Running: $title" >&2
   {
     section "$title"
     echo "\$ $*"
@@ -81,9 +97,7 @@ collect_jobs() {
   done
 }
 
-echo "Writing report to:"
-echo "$REPORT"
-echo
+echo "Writing report to: $REPORT" >&2
 
 {
   echo "macOS Network Diagnostic Report"
@@ -135,6 +149,32 @@ run "HTTP latency test (apple.com)" \
 
 collect_jobs
 
+# Machine-readable findings for agent consumers, parsed from the report.
+FINDINGS=$(
+  section "Machine-readable findings"
+
+  loss_1111=$(grep -A3 'ping 1.1.1.1' "$REPORT" | grep -oE '[0-9.]+% packet loss' | head -1 || true)
+  loss_8888=$(grep -A3 'ping 8.8.8.8' "$REPORT" | grep -oE '[0-9.]+% packet loss' | head -1 || true)
+  if [[ "$loss_1111" == "100.0% packet loss" && "$loss_8888" == "100.0% packet loss" ]]; then
+    finding CRIT network "no outbound connectivity — 100% packet loss to both 1.1.1.1 and 8.8.8.8"
+  elif [[ "$loss_1111" == "0.0% packet loss" ]]; then
+    finding INFO network "outbound connectivity OK (0% packet loss to 1.1.1.1)"
+  fi
+
+  if grep -q "can't find apple.com" "$REPORT"; then
+    finding WARN dns "DNS resolution failed for apple.com on at least one resolver"
+  fi
+
+  http_code=$(grep -oE 'HTTP [0-9]{3}' "$REPORT" | grep -oE '[0-9]{3}' | head -1 || true)
+  if [[ -n "$http_code" && "$http_code" != "200" ]]; then
+    finding WARN network "HTTPS request to apple.com returned HTTP ${http_code}"
+  elif [[ "$http_code" == "200" ]]; then
+    finding INFO network "HTTPS request to apple.com succeeded (HTTP 200)"
+  fi
+)
+printf '%s
+' "$FINDINGS" >> "$REPORT"
+
 cat <<EOF | tee -a "$REPORT" >/dev/null
 
 ============================================================
@@ -169,7 +209,10 @@ Suggested interpretation
 
 EOF
 
-[[ "$STDOUT_MODE" -eq 1 ]] && cat "$REPORT"
-echo "Done."
-echo "Report saved to:"
-echo "$REPORT"
+if [[ "$STDOUT_MODE" -eq 1 ]]; then
+  cat "$REPORT"
+else
+  echo "Done."
+  echo "Report saved to:"
+  echo "$REPORT"
+fi

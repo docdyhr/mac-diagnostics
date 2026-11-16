@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# shellcheck source=mac_diagnostics_mcp/scripts/lib-findings.sh
+source "$(dirname "$0")/lib-findings.sh"
+
 STDOUT_MODE=0
 SINCE="24h"
-OUTDIR="$HOME/Desktop/mac-crashes-$(date +%Y%m%d-%H%M%S)"
+OUTDIR=""
 
 usage() {
   cat <<EOF
@@ -36,6 +39,19 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# Resolve the output directory after arg parsing. With --stdout (i.e. when
+# the MCP server calls us) default to a temp dir — an agent calling these
+# tools repeatedly must not fill the user's Desktop with report folders.
+# An explicit --out always wins.
+if [[ -z "$OUTDIR" ]]; then
+  if [[ "$STDOUT_MODE" -eq 1 ]]; then
+    OUTDIR=$(mktemp -d "${TMPDIR:-/tmp}/mac-crashes.XXXXXX")
+  else
+    OUTDIR="$HOME/Desktop/mac-crashes-$(date +%Y%m%d-%H%M%S)"
+  fi
+fi
+
+
 mkdir -p "$OUTDIR"
 REPORT="$OUTDIR/report.txt"
 
@@ -67,7 +83,7 @@ run() {
   local outfile="$JOBS_DIR/${#JOB_FILES[@]}.txt"
   JOB_FILES+=("$outfile")
 
-  echo "Running: $title"
+  echo "Running: $title" >&2
   {
     section "$title"
     echo "\$ $*"
@@ -88,9 +104,7 @@ collect_jobs() {
   done
 }
 
-echo "Writing report to:"
-echo "$REPORT"
-echo
+echo "Writing report to: $REPORT" >&2
 
 {
   echo "macOS Crash / Panic Diagnostic Report"
@@ -135,6 +149,31 @@ run "Watchdog kills" \
 
 collect_jobs
 
+# Machine-readable findings for agent consumers.
+FINDINGS=$(
+  section "Machine-readable findings"
+
+  user_crashes=$(find ~/Library/Logs/DiagnosticReports -maxdepth 1 -name '*.crash' 2>/dev/null | wc -l | tr -d ' ')
+  if (( user_crashes >= 10 )); then
+    finding WARN crashes "${user_crashes} app crash reports in ~/Library/Logs/DiagnosticReports"
+  elif (( user_crashes > 0 )); then
+    finding INFO crashes "${user_crashes} app crash report(s) on disk"
+  else
+    finding INFO crashes "no app crash reports on disk"
+  fi
+
+  panics=$(find /Library/Logs/DiagnosticReports -maxdepth 1 -name '*.panic' 2>/dev/null | wc -l | tr -d ' ')
+  if (( panics > 0 )); then
+    finding CRIT crashes "${panics} kernel panic report(s) in /Library/Logs/DiagnosticReports"
+  fi
+
+  if grep -qiE 'jetsam|out of memory' "$REPORT"; then
+    finding WARN memory "OOM/jetsam activity found in the log window — check memory pressure"
+  fi
+)
+printf '%s
+' "$FINDINGS" >> "$REPORT"
+
 cat <<EOF | tee -a "$REPORT" >/dev/null
 
 ============================================================
@@ -170,7 +209,10 @@ Suggested interpretation
 
 EOF
 
-[[ "$STDOUT_MODE" -eq 1 ]] && cat "$REPORT"
-echo "Done."
-echo "Report saved to:"
-echo "$REPORT"
+if [[ "$STDOUT_MODE" -eq 1 ]]; then
+  cat "$REPORT"
+else
+  echo "Done."
+  echo "Report saved to:"
+  echo "$REPORT"
+fi

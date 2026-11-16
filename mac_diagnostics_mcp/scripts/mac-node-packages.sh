@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# shellcheck source=mac_diagnostics_mcp/scripts/lib-findings.sh
+source "$(dirname "$0")/lib-findings.sh"
+
 STDOUT_MODE=0
-OUTDIR="$HOME/Desktop/mac-node-packages-$(date +%Y%m%d-%H%M%S)"
+OUTDIR=""
 
 usage() {
   cat <<EOF
@@ -31,6 +34,19 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# Resolve the output directory after arg parsing. With --stdout (i.e. when
+# the MCP server calls us) default to a temp dir — an agent calling these
+# tools repeatedly must not fill the user's Desktop with report folders.
+# An explicit --out always wins.
+if [[ -z "$OUTDIR" ]]; then
+  if [[ "$STDOUT_MODE" -eq 1 ]]; then
+    OUTDIR=$(mktemp -d "${TMPDIR:-/tmp}/mac-node-packages.XXXXXX")
+  else
+    OUTDIR="$HOME/Desktop/mac-node-packages-$(date +%Y%m%d-%H%M%S)"
+  fi
+fi
+
+
 mkdir -p "$OUTDIR"
 REPORT="$OUTDIR/report.txt"
 
@@ -44,7 +60,7 @@ section() {
 run() {
   local title="$1"
   shift
-  echo "Running: $title"
+  echo "Running: $title" >&2
   {
     section "$title"
     echo "\$ $*"
@@ -53,9 +69,7 @@ run() {
   } | tee -a "$REPORT" >/dev/null
 }
 
-echo "Writing report to:"
-echo "$REPORT"
-echo
+echo "Writing report to: $REPORT" >&2
 
 {
   echo "macOS Node.js / Bun Package Audit Report"
@@ -68,7 +82,7 @@ echo
 
 run "Active node binary and version" bash -c "which node 2>/dev/null && node --version 2>/dev/null || echo 'node not found on PATH'"
 
-echo "Running: all Node.js installations found"
+echo "Running: all Node.js installations found" >&2
 {
   section "All Node.js installations found on PATH"
   echo "\$ which -a node | sort -u (then version each)"
@@ -95,7 +109,7 @@ echo "Running: all Node.js installations found"
   done < <(which -a node 2>/dev/null | sort -u || echo "")
 } | tee -a "$REPORT" >/dev/null
 
-echo "Running: Node version managers"
+echo "Running: Node version managers" >&2
 {
   section "Node version manager detection"
   echo "nvm      : $([ -d "$HOME/.nvm" ] && echo "installed (~/.nvm)" || echo "not found")"
@@ -106,7 +120,7 @@ echo "Running: Node version managers"
   echo "Hermes   : $([ -d "$HOME/.hermes/node" ] && echo "installed (~/.hermes/node — Claude Code internal)" || echo "not found")"
 } | tee -a "$REPORT" >/dev/null
 
-echo "Running: active npm version and prefix"
+echo "Running: active npm version and prefix" >&2
 {
   section "Active npm: version and prefix"
   echo "\$ npm --version"
@@ -123,7 +137,7 @@ echo "Running: active npm version and prefix"
   echo "unaffected and shown in the next section."
 } | tee -a "$REPORT" >/dev/null
 
-echo "Running: Homebrew npm global packages"
+echo "Running: Homebrew npm global packages" >&2
 {
   section "Homebrew npm global packages (/opt/homebrew prefix)"
   if [[ ! -x /opt/homebrew/bin/npm ]]; then
@@ -136,7 +150,7 @@ echo "Running: Homebrew npm global packages"
   fi
 } | tee -a "$REPORT" >/dev/null
 
-echo "Running: Homebrew npm outdated packages"
+echo "Running: Homebrew npm outdated packages" >&2
 {
   section "Homebrew npm outdated packages"
   if [[ ! -x /opt/homebrew/bin/npm ]]; then
@@ -150,7 +164,7 @@ echo "Running: Homebrew npm outdated packages"
   fi
 } | tee -a "$REPORT" >/dev/null
 
-echo "Running: Hermes/Claude Code npm (informational)"
+echo "Running: Hermes/Claude Code npm (informational)" >&2
 {
   section "Claude Code internal npm (Hermes — informational only)"
   echo "This Node.js installation is managed by Claude Code. Do not modify it."
@@ -167,7 +181,7 @@ echo "Running: Hermes/Claude Code npm (informational)"
   fi
 } | tee -a "$REPORT" >/dev/null
 
-echo "Running: Bun version and global tools"
+echo "Running: Bun version and global tools" >&2
 {
   section "Bun: version and global tools"
   BUN_BIN="$(which bun 2>/dev/null || echo '')"
@@ -192,7 +206,7 @@ echo "Running: Bun version and global tools"
   fi
 } | tee -a "$REPORT" >/dev/null
 
-echo "Running: uv / uvx tools"
+echo "Running: uv / uvx tools" >&2
 {
   section "uv / uvx: Python tool runner"
   UV_BIN="$(which uv 2>/dev/null || echo '')"
@@ -231,7 +245,28 @@ Use 'update_node_packages' MCP tool (or mac-node-update.sh) to apply updates.
 
 INTERP
 
-[[ "$STDOUT_MODE" -eq 1 ]] && cat "$REPORT"
-echo "Done."
-echo "Report saved to:"
-echo "$REPORT"
+# Machine-readable findings for agent consumers, parsed from the report.
+FINDINGS=$(
+  section "Machine-readable findings"
+
+  if grep -q 'node not found on PATH' "$REPORT"; then
+    finding WARN node "no node binary found on PATH"
+  else
+    installs=$(grep -cE '^  v[0-9]+\.[0-9]+\.[0-9]+ ' "$REPORT" || true)
+    finding INFO node "${installs} Node.js installation(s) detected"
+  fi
+
+  if grep -q 'bun not found on PATH' "$REPORT"; then
+    finding INFO bun "bun not installed"
+  fi
+)
+printf '%s
+' "$FINDINGS" >> "$REPORT"
+
+if [[ "$STDOUT_MODE" -eq 1 ]]; then
+  cat "$REPORT"
+else
+  echo "Done."
+  echo "Report saved to:"
+  echo "$REPORT"
+fi
