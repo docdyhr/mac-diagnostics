@@ -1,16 +1,28 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "mac-diagnostics-mcp"
-version = "0.1.0"
+version = "0.2.0"
 description = "FastMCP server exposing macOS diagnostic scripts as MCP tools"
 readme = "README.md"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "Thomas Juul Dyhr" }]
 requires-python = ">=3.11"
 dependencies = ["fastmcp>=2.0"]
+keywords = ["macos", "mcp", "diagnostics", "fastmcp"]
+classifiers = [
+    "Environment :: MacOS X",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3",
+    "Topic :: System :: Monitoring",
+]
+
+[project.urls]
+Repository = "https://github.com/docdyhr/mac-diagnostics"
+Changelog = "https://github.com/docdyhr/mac-diagnostics/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 dev = [
@@ -18,9 +30,17 @@ dev = [
     "ruff>=0.4",
 ]
 
+[project.scripts]
+mac-diagnostics-mcp = "mac_diagnostics_mcp.server:main"
+
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["mcp*"]
+include = ["mac_diagnostics_mcp*"]
+
+[tool.setuptools.package-data]
+# The bash diagnostics ship inside the wheel so `uvx mac-diagnostics-mcp`
+# works without a repo checkout.
+mac_diagnostics_mcp = ["scripts/*.sh"]
 
 [tool.ruff]
 target-version = "py311"
@@ -28,9 +48,6 @@ line-length = 88
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP"]
-ignore = [
-    "E402",  # server.py inserts sys.path before importing runner/fastmcp
-]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
