@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import pytest
 
+from mac_diagnostics_mcp import state
 from mac_diagnostics_mcp.runner import (
     MAX_OUTPUT_BYTES,
     SCRIPT_TIMEOUT_SECS,
@@ -224,6 +225,151 @@ class TestExtractFindings:
                 "detail": "swap in use: 2048 MB [see vm.swapusage]",
             }
         ]
+
+
+class TestState:
+    """State recording and delta computation (docs/baselines-design.md)."""
+
+    @pytest.fixture(autouse=True)
+    def _state_dir(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("MAC_DIAG_STATE_DIR", str(tmp_path))
+        return tmp_path
+
+    def _finding(self, detail, severity="WARN", domain="disk"):
+        return {"severity": severity, "domain": domain, "detail": detail}
+
+    def test_record_and_load_roundtrip(self):
+        state.record_run(
+            "mac-x.sh", {"since": "1h"}, "warn", [self._finding("/ is 90% full")]
+        )
+        runs = state.load_runs("mac-x.sh")
+        assert len(runs) == 1
+        assert runs[0]["status"] == "warn"
+        assert runs[0]["params"] == {"since": "1h"}
+        assert runs[0]["v"] == state.SCHEMA_VERSION
+
+    def test_state_file_permissions(self, tmp_path):
+        import stat
+
+        state.record_run("mac-x.sh", {}, "ok", [])
+        f = tmp_path / "mac-x.jsonl"
+        assert stat.S_IMODE(f.stat().st_mode) == 0o600
+        assert stat.S_IMODE(tmp_path.stat().st_mode) == 0o700
+
+    def test_mask_numbers(self):
+        assert state.mask_numbers("/ is 92% full") == "/ is #% full"
+
+    def test_delta_changed_uses_number_masking(self):
+        state.record_run("mac-x.sh", {}, "warn", [self._finding("/ is 90% full")])
+        delta = state.compute_delta(
+            "mac-x.sh", {}, "warn", [self._finding("/ is 96% full")]
+        )
+        assert delta["changed"] == [
+            {
+                "key": "WARN|disk|/ is #% full",
+                "was": "/ is 90% full",
+                "now": "/ is 96% full",
+            }
+        ]
+        assert delta["new"] == [] and delta["resolved"] == []
+        assert delta["params_mismatch"] is False
+
+    def test_delta_new_and_resolved(self):
+        state.record_run("mac-x.sh", {}, "warn", [self._finding("old problem")])
+        delta = state.compute_delta(
+            "mac-x.sh", {}, "warn", [self._finding("new problem")]
+        )
+        assert [f["detail"] for f in delta["new"]] == ["new problem"]
+        assert [f["detail"] for f in delta["resolved"]] == ["old problem"]
+
+    def test_delta_status_change(self):
+        state.record_run("mac-x.sh", {}, "warn", [self._finding("x")])
+        delta = state.compute_delta("mac-x.sh", {}, "ok", [])
+        assert delta["status_change"] == "warn -> ok"
+
+    def test_delta_none_without_baseline(self):
+        assert state.compute_delta("mac-x.sh", {}, "ok", []) is None
+
+    def test_delta_params_mismatch_falls_back_to_latest(self):
+        state.record_run("mac-x.sh", {"since": "1h"}, "warn", [self._finding("x")])
+        delta = state.compute_delta("mac-x.sh", {"since": "24h"}, "ok", [])
+        assert delta["params_mismatch"] is True
+
+    def test_corrupt_lines_skipped(self, tmp_path):
+        f = tmp_path / "mac-x.jsonl"
+        f.write_text(
+            '{"v": 1, "params": {}, "status": "ok", "findings": []}\nnot json\n'
+        )
+        assert len(state.load_runs("mac-x.sh")) == 1
+
+    def test_prune_keeps_recent_records(self, tmp_path):
+        f = tmp_path / "mac-x.jsonl"
+        rec = '{"v": 1, "params": {}, "status": "ok", "findings": []}'
+        f.write_text("\n".join([rec] * 150) + "\n")
+        state.record_run("mac-x.sh", {}, "ok", [])
+        assert len(state.load_runs("mac-x.sh")) == state.PRUNE_TO
+
+    def test_state_failure_does_not_break_recording(self, tmp_path):
+        tmp_path.chmod(0o000)
+        try:
+            state.record_run("mac-x.sh", {}, "ok", [])  # must not raise
+        finally:
+            tmp_path.chmod(0o755)
+
+
+class TestCompareLastIntegration:
+    @pytest.fixture(autouse=True)
+    def _state_dir(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("MAC_DIAG_STATE_DIR", str(tmp_path))
+
+    def _fake_proc(self, out):
+        class FakeProc:
+            returncode = 0
+
+            def communicate(self, timeout=None):
+                return (out, "")
+
+            def kill(self):
+                pass
+
+        return FakeProc()
+
+    def test_compare_last_never_reaches_script_argv(self):
+        captured = []
+
+        def fake_popen(cmd, **_):
+            captured.append(cmd)
+            return self._fake_proc("report\n")
+
+        with (
+            patch(f"{RUNNER}.Path.exists", return_value=True),
+            patch(f"{RUNNER}.subprocess.Popen", side_effect=fake_popen),
+        ):
+            run_diagnostic_structured("mac-quick-health.sh", compare_last=True)
+
+        assert "--compare-last" not in captured[0]
+
+    def test_second_run_with_compare_last_yields_delta(self):
+        with (
+            patch(f"{RUNNER}.Path.exists", return_value=True),
+            patch(
+                f"{RUNNER}.subprocess.Popen",
+                return_value=self._fake_proc("FINDING:WARN:disk: / is 90% full\n"),
+            ),
+        ):
+            first = run_diagnostic_structured("mac-quick-health.sh")
+        assert "delta" not in first  # no baseline yet
+
+        with (
+            patch(f"{RUNNER}.Path.exists", return_value=True),
+            patch(
+                f"{RUNNER}.subprocess.Popen",
+                return_value=self._fake_proc("FINDING:WARN:disk: / is 96% full\n"),
+            ),
+        ):
+            second = run_diagnostic_structured("mac-quick-health.sh", compare_last=True)
+
+        assert second["delta"]["changed"][0]["now"] == "/ is 96% full"
 
 
 class TestWorstSeverity:

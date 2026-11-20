@@ -102,6 +102,12 @@ The server exposes 12 tools. Each returns a structured result:
 list, and the full prose `report`. Check `findings` first; read the report
 only for detail.
 
+Every read-only tool also accepts `compare_last: true`, which diffs the
+findings against the previous run with the same parameters and adds a
+`delta` key (`new` / `resolved` / `changed` / `status_change`). Run history
+lives in `~/.local/state/mac-diagnostics/`; see
+[docs/baselines-design.md](docs/baselines-design.md).
+
 | Tool | Description | Mutates? |
 |---|---|---|
 | `quick_health_check` | Fast 30-second overview | no |

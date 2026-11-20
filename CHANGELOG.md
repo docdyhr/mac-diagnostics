@@ -3,6 +3,22 @@
 All notable changes to this project will be documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+- **Baselines & diffs** (PRD 0.4.0 item 5; design: docs/baselines-design.md).
+  Every server-side run now records its findings to
+  `~/.local/state/mac-diagnostics/<script>.jsonl` (XDG state home,
+  `MAC_DIAG_STATE_DIR` override; dir 0700, files 0600; append-only, pruned
+  at 100→50 records; failures never break a run). All read-only tools accept
+  `compare_last: bool = False`; with a baseline present the result gains a
+  `delta` key — `new` / `resolved` / `changed` (number-masked identity, so
+  "92% full" → "96% full" diffs as *changed* with both values) /
+  `status_change` / `params_mismatch`. Scripts are untouched: all state
+  logic lives in `mac_diagnostics_mcp/state.py` and `runner.py`.
+- `weekly_maintenance` prompt now calls `quick_health_check` with
+  `compare_last=True` and reports changes first.
+
 ## [0.3.0] — 2026-11-20
 
 ### Added

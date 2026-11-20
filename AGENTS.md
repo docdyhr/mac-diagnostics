@@ -80,6 +80,12 @@ compute them before launching jobs.
   Both exist to stay under the MCP client's ~240s call timeout — a hung
   script otherwise hangs the whole agent session. On timeout the runner
   returns the partial report rather than raising. Don't remove these bounds.
+- **Baselines live in `state.py`, never in scripts.** Every structured run
+  appends its findings to `~/.local/state/mac-diagnostics/<script>.jsonl`
+  (XDG; override with `MAC_DIAG_STATE_DIR`). `compare_last=True` on a tool
+  diffs against the previous run with identical params and adds `delta`.
+  Finding identity masks numbers ("92% full" ≡ "96% full" → changed, not
+  new+resolved). State I/O must never break a run — degrade silently.
 - **Tool annotations are load-bearing.** Every tool except
   `update_node_packages` is annotated `readOnlyHint=True` so clients can
   auto-approve it. `update_node_packages(apply=True)` mutates the system and

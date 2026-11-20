@@ -94,6 +94,16 @@ def test_prompt_renders_workflow():
     assert "findings" in text
 
 
+def test_all_read_only_tools_accept_compare_last():
+    async def body(client):
+        return {t.name: t for t in await client.list_tools()}
+
+    tools = run(body)
+    for name in READ_ONLY_TOOLS:
+        props = tools[name].inputSchema.get("properties", {})
+        assert "compare_last" in props, f"{name}: missing compare_last parameter"
+
+
 class TestSuggestionHints:
     """Every --suggest hint in the scripts must name a registered tool.
 

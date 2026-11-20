@@ -2,6 +2,8 @@ import re
 import subprocess
 from pathlib import Path
 
+from mac_diagnostics_mcp import state
+
 SCRIPTS_DIR = Path(__file__).parent / "scripts"
 MAX_OUTPUT_BYTES = 500_000
 # Well below the MCP client's ~240s call timeout, leaving margin for process
@@ -100,10 +102,17 @@ def run_diagnostic_structured(script_name: str, **kwargs) -> dict:
     The full prose report is still included, but agents should look at
     `findings` first: it is deterministic, small, and machine-readable,
     whereas `report` is large and needs interpretation.
+
+    `compare_last=True` (popped here, never passed to the script) diffs the
+    findings against the previous run with identical parameters and adds a
+    `delta` key — see mac_diagnostics_mcp/state.py and
+    docs/baselines-design.md. Every run is recorded so a baseline always
+    exists for the next comparison.
     """
+    compare_last = bool(kwargs.pop("compare_last", False))
     report = run_diagnostic(script_name, **kwargs)
     findings = extract_findings(report)
-    return {
+    result = {
         "script": script_name,
         "status": worst_severity(findings),
         "timed_out": "[TIMED OUT after" in report,
@@ -111,3 +120,10 @@ def run_diagnostic_structured(script_name: str, **kwargs) -> dict:
         "findings": findings,
         "report": report,
     }
+    params = dict(kwargs)
+    if compare_last:
+        delta = state.compute_delta(script_name, params, result["status"], findings)
+        if delta is not None:
+            result["delta"] = delta
+    state.record_run(script_name, params, result["status"], findings)
+    return result
