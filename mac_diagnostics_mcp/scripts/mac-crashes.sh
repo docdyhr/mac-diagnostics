@@ -168,7 +168,7 @@ FINDINGS=$(
   fi
 
   if grep -qiE 'jetsam|out of memory' "$REPORT"; then
-    finding WARN memory "OOM/jetsam activity found in the log window — check memory pressure"
+    finding --suggest "investigate_cpu_memory(since=1h)" WARN memory "OOM/jetsam activity found in the log window — check memory pressure"
   fi
 )
 printf '%s

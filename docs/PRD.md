@@ -1,0 +1,225 @@
+# Product Requirements Document — mac-diagnostics
+
+Status: living document · Last updated: 2026-11-20
+Current shipped version: 0.2.0 (2026-11-16)
+
+---
+
+## 1. Vision
+
+`mac-diagnostics` gives AI agents a safe, fast, deterministic toolkit for
+diagnosing macOS machines. The agent (in the MCP client) supplies the
+reasoning; the project supplies trustworthy eyes and ears. Every design
+decision should make the *agent* better at deciding what to check — without
+the server itself becoming smart, stateful, or unpredictable.
+
+## 2. Design principles and non-goals
+
+**Principles**
+
+- **Thin server, smart client.** No LLM calls inside the server, ever. The
+  MCP client already has an LLM with full conversation context; duplicating
+  it adds latency, cost, and a hard dependency for worse results.
+- **Findings are the intelligence interface.** Agents read `findings` first
+  and prose only for detail. Severity calibration and machine-readable
+  structure are therefore product features, not formatting details.
+- **Nothing is silent.** Any skipped check, bounded output, timeout, or
+  conditional behavior is reported explicitly (`SKIPPED:`, `timed_out`,
+  `truncated`) so the agent can override.
+- **Read-only by default.** All tools keep `readOnlyHint=True`. Mutations
+  require an explicit opt-in parameter *and* `MAC_DIAG_ALLOW_MUTATIONS=1`.
+- **Bounded execution is load-bearing.** 90 s per-script timeout, 500 KB
+  output cap, per-check output caps, concurrent checks. Never regress these.
+
+**Non-goals**
+
+- Learned thresholds, anomaly scoring, or "smart" silent skipping — invisible
+  to the agent and un-auditable.
+- Auto-selecting checks from a machine fingerprint without reporting the
+  choice.
+- Remediation beyond the single existing guarded mutation
+  (`update_node_packages`). This is a diagnostics tool, not a repair tool.
+- A GUI, daemon, or background monitoring process.
+
+## 3. Current state (v0.2.0)
+
+**Diagnostics** (script + MCP tool each): quick health, sleep, CPU/memory,
+disk health, network, crashes, battery, startup items, MCP server audit,
+Node/Bun package inspection, Node package updates (guarded mutation).
+
+**Agent infrastructure**: structured tool output (`status` / `findings` /
+`report` / `timed_out` / `truncated`), machine-readable findings contract
+(`FINDING:<SEVERITY>:<domain>: msg`), three workflow prompts
+(`diagnose_slow_mac`, `investigate_sleep_issues`, `weekly_maintenance`),
+read-only annotations, mutation guard.
+
+**Known gaps** (from usage analysis, 2026-11):
+
+1. **Security is the largest coverage hole.** Nothing checks FileVault, SIP,
+   Gatekeeper, firewall, sharing services, or account hygiene. Startup-items
+   inventory exists but makes no assessment (unsigned binaries, suspicious
+   paths).
+2. **No escalation path between tools.** A disk finding doesn't tell the
+   agent what to run next; cross-tool reasoning lives only in the prompts.
+3. **All-or-nothing checks.** Every script runs its full check list; the
+   only protection against slow checks (`log show`) is the global timeout,
+   not relevance.
+4. **No memory across runs.** Each run is a snapshot; "what changed since
+   last week" — the highest-value maintenance question — is unanswerable.
+5. **Coverage gaps in everyday complaints**: backups (Time Machine), Wi-Fi
+   quality, "disk full of what", thermal throttling.
+
+## 4. Priority framework
+
+Features are ranked by:
+
+- **Diagnostic value** — how often the gap decides a real troubleshooting
+  outcome
+- **Architectural leverage** — does it make every other tool smarter
+- **Agent fit** — does it strengthen the findings/orchestration contract
+  rather than fight it
+- **Effort** — S (< 1 day), M (1–3 days), L (> 3 days), estimated against
+  the existing script+runner+server+tests pattern
+
+Priority tiers: **P0** = next release (0.3.0), **P1** = following release
+(0.4.0), **P2** = backlog, revisit after P1 ships.
+
+## 5. Feature backlog, prioritized
+
+### P0 — release 0.3.0: "Security + smart orchestration"
+
+Theme: close the biggest coverage gap and make the agent measurably better
+at deciding what to check. Ordered by implementation sequence (each item is
+independently shippable; later items build on earlier ones).
+
+| # | Feature | Value | Effort |
+|---|---------|-------|--------|
+| 1 | Findings escalation hints (`suggest:` field) ✅ **shipped 2026-11-20** (Unreleased) | Architectural — gives every tool a "what next" graph | M |
+| 2 | Conditional-depth checks with visible `SKIPPED:` lines | Bounds runtime by relevance, not just timeout | M |
+| 3 | `security_audit` tool (`mac-security.sh`) | Closes the largest coverage gap | L |
+| 4 | Startup-items assessment upgrade (unsigned/suspicious flags) | Small increment once #3 establishes the pattern | S |
+
+### P1 — release 0.4.0: "Memory + everyday complaints"
+
+| # | Feature | Value | Effort |
+|---|---------|-------|--------|
+| 5 | Baselines & diffs (`--compare-last`, per-run findings state) | Only feature that adds true judgment; makes `weekly_maintenance` worthwhile | L |
+| 6 | `triage(symptom)` tool → ordered tool plan | Centralizes symptom→checks routing knowledge | M |
+| 7 | Time Machine / backup health | Highest-frequency silent-failure domain | M |
+| 8 | Storage breakdown ("disk full of what") | Natural follow-up to disk findings via escalation hints | M |
+| 9 | Wi-Fi quality (RSSI, noise, channel, PHY rate) | Complements network connectivity checks | M |
+
+### P2 — backlog
+
+| # | Feature | Notes |
+|---|---------|-------|
+| 10 | Software update status (macOS, XProtect defs) | Cheap; fold into 0.4.x if schedule allows |
+| 11 | Thermal & fan state | `powermetrics` needs sudo on some Macs — research first |
+| 12 | Crash trend analysis | Extend `investigate_crashes`, not a new tool |
+| 13 | Expanded prompt library (security review, pre-travel check) | Cheap; do opportunistically with each release |
+| 14 | Peripheral/USB health | Noisy output varies by machine; needs curation design |
+| 15 | Log-volume analysis | Conflicts with bounded-execution principle; needs sampling design |
+
+## 6. P0 specifications
+
+### 6.1 Findings escalation hints
+
+Extend the findings line format with an optional fourth field:
+
+```
+FINDING:<SEVERITY>:<domain>: <message> [suggest: <tool>(<args>)]
+```
+
+- `lib-findings.sh`: `finding()` accepts an optional `--suggest` argument.
+- `runner.extract_findings()`: parses `suggest:` into a structured
+  `suggestion` field on the finding dict; absent means no suggestion.
+- Semantics: a suggestion is a *hint*, never an obligation; the client
+  agent decides. Suggestions must only reference existing tools with valid
+  parameters.
+- Ship with hints wired into the highest-value paths: disk-full →
+  storage breakdown placeholder (until P1 #8, point at `investigate_disk
+  (verbose=true)`), sleep wakes + battery report → `investigate_battery`,
+  crash findings → `investigate_crashes` with matching window.
+- Tests: parsing round-trip in `tests/test_server.py`; findings without
+  suggestions unchanged (backward compatible).
+
+**Acceptance**: a client reading structured output can follow a disk-full
+finding to its suggested next tool without parsing prose.
+
+### 6.2 Conditional-depth checks
+
+- Each script partitions checks into **fast** (always run: `pmset -g`,
+  `df`, `top -l 1`, `spctl --status`) and **expensive** (`log show`,
+  recursive scans).
+- Expensive checks run iff a fast check produced a triggering finding, or
+  the caller passed `--deep`.
+- Skipped checks append `SKIPPED: <check name> (no trigger; use --deep to
+  force)` to the report — visible, never silent.
+- `--deep` is exposed as an optional tool parameter in `server.py` where
+  meaningful.
+- Preserves all existing bounds (90 s timeout, output caps).
+
+**Acceptance**: a clean machine's `investigate_sleep` completes without
+invoking `log show`; a machine with wake findings runs it; both reports
+state which path was taken.
+
+### 6.3 `security_audit` tool
+
+New script `mac-security.sh` + read-only MCP tool. Sections (each check
+fast; the whole script should complete in < 15 s):
+
+1. **Core protection** — FileVault (`fdesetup status`, CRIT if off), SIP
+   (`csrutil status`, CRIT if disabled), Gatekeeper (`spctl --status`,
+   WARN if disabled), XProtect version/age (INFO/WARN).
+2. **Network exposure** — application firewall state + stealth mode
+   (`socketfilterfw`), sharing services (Screen Sharing, Remote Login/SSH,
+   Remote Management, File Sharing: INFO if off, WARN if on), listening
+   TCP ports cross-referenced to owning processes.
+3. **Account hygiene** — automatic login (WARN), guest account (INFO/WARN),
+   screensaver password requirement (WARN if off), admin user enumeration
+   (INFO).
+4. **Persistence spot-check** — for each startup item binary: unsigned or
+   notarization-unknown (`codesign`/`spctl -a -t exec`) → WARN; binary in
+   user-writable temp-like path → WARN.
+
+- Every actionable item emits a finding; clean checks emit INFO or nothing.
+- All commands are read-only; tool keeps `readOnlyHint=True`.
+- New workflow prompt `security_review` chains `security_audit` →
+  `investigate_startup_items` → `list_mcp_servers`.
+
+**Acceptance**: on a default macOS install the tool returns `ok`/`info`
+with zero false WARNs; with FileVault off it returns CRIT with a precise
+finding.
+
+### 6.4 Startup-items assessment upgrade
+
+Apply the persistence spot-check from 6.3 inside `mac-startup-items.sh` as
+an optional `--assess` flag (default on for the MCP tool), reusing the same
+code-signing logic. Keeps both tools consistent without duplicating the
+full security audit.
+
+## 7. Release plan
+
+- **0.3.0** — P0 items 1–4. Suggested branch order: 6.1 (format +
+  runner + tests) → 6.2 (touches all scripts, needs CI smoke pass) →
+  6.3 → 6.4.
+- **0.4.0** — P1 items 5–9. Item 5 (baselines) needs a state-format design
+  note before implementation (where state lives, retention, schema
+  versioning); write it as part of the 0.3.0 retrospective.
+- Backlog items are promoted only after the previous release ships and the
+  changelog is reviewed against §3's gap list.
+
+## 8. Open questions
+
+1. ~~Should `suggest:` hints be validated against the tool registry?~~
+   **Resolved 2026-11-20**: validated at test time by
+   `tests/test_server.py::TestSuggestionHints` (scans scripts, asserts every
+   hint names a registered tool) — no runtime startup cost, and CI fails
+   loudly on a stale hint.
+2. Baselines state location: `~/.local/state/mac-diagnostics/` vs.
+   XDG-style config dir; needs to work under `uvx` without a checkout.
+3. Does conditional depth change the findings contract version? Proposal:
+   treat `suggest:` and `SKIPPED:` as additive, contract stays v1;
+   revisit if a client needs to distinguish.
+4. Thermal checks (#11) require `sudo powermetrics` on Apple Silicon —
+   acceptable to degrade to `pmset -g therm` only, or drop the feature?

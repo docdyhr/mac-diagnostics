@@ -1,9 +1,11 @@
 """Interface tests for the MCP server: tools, annotations, prompts, guard."""
 
 import asyncio
+import re
 
 from fastmcp import Client
 
+from mac_diagnostics_mcp.runner import SCRIPTS_DIR
 from mac_diagnostics_mcp.server import ALLOW_MUTATIONS_ENV, mcp
 
 READ_ONLY_TOOLS = {
@@ -89,3 +91,37 @@ def test_prompt_renders_workflow():
     text = result.messages[0].content.text
     assert "quick_health_check" in text
     assert "findings" in text
+
+
+class TestSuggestionHints:
+    """Every --suggest hint in the scripts must name a registered tool.
+
+    Hints are how the agent decides what to check next; a stale hint pointing
+    at a renamed or removed tool silently breaks that chain, so validate the
+    tool registry at test time.
+    """
+
+    HINT_RE = re.compile(r"""finding\s+--suggest\s+"([a-z_]+)(?:\(|"| )""")
+
+    def _hints(self):
+        found = []
+        for script in sorted(SCRIPTS_DIR.glob("*.sh")):
+            for lineno, line in enumerate(script.read_text().splitlines(), start=1):
+                if line.lstrip().startswith("#"):
+                    continue
+                for m in self.HINT_RE.finditer(line):
+                    found.append((script.name, lineno, m.group(1)))
+        return found
+
+    def test_hints_exist(self):
+        assert self._hints(), "expected at least one --suggest hint in scripts"
+
+    def test_hints_reference_registered_tools(self):
+        async def body(client):
+            return {t.name for t in await client.list_tools()}
+
+        registered = run(body)
+        for script, lineno, tool in self._hints():
+            assert tool in registered, (
+                f"{script}:{lineno}: --suggest names unregistered tool {tool!r}"
+            )

@@ -46,7 +46,12 @@ Two layers, deliberately thin:
 
 Every report ends with a `Machine-readable findings` section of lines like
 `FINDING:WARN:disk: boot volume / is 92% full`, emitted via `finding()` in
-`mac_diagnostics_mcp/scripts/lib-findings.sh`. `runner.extract_findings()`
+`mac_diagnostics_mcp/scripts/lib-findings.sh`. A finding may carry an
+escalation hint — `finding --suggest "investigate_disk(verbose=true)" WARN
+disk "..."` — appended to the line as `[suggest: ...]` and lifted into a
+`suggestion` key on the structured finding; hints name the recommended
+follow-up MCP tool and are validated against the tool registry in
+`tests/test_server.py`. `runner.extract_findings()`
 lifts them into the structured tool result (`status` / `findings` /
 `report`). When adding checks to a script, also add findings for anything
 actionable — agents read findings first and the prose report only for

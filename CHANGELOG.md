@@ -5,6 +5,26 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- **Escalation hints in findings** (PRD 0.3.0 item 1). A finding can now carry
+  a follow-up tool suggestion:
+  `FINDING:WARN:disk: / is 92% full [suggest: investigate_disk(verbose=true)]`.
+  `finding()` in `lib-findings.sh` takes an optional `--suggest "tool(args)"`
+  first argument; `runner.extract_findings()` lifts it into a structured
+  `suggestion` key on the finding dict (absent when there is no hint —
+  backward compatible). Suggestions are hints, never obligations; the agent
+  decides whether to follow them.
+- Hints wired into the highest-value paths: every WARN/CRIT finding in
+  `mac-quick-health.sh` now points at its deep-dive tool
+  (`investigate_disk(verbose=true)`, `investigate_cpu_memory(since=1h)`,
+  `investigate_network`, `investigate_crashes`, `investigate_sleep`);
+  `mac-sleep-investigate.sh` sleep-blocker warnings suggest
+  `investigate_battery`; the OOM/jetsam warning in `mac-crashes.sh` suggests
+  `investigate_cpu_memory(since=1h)`.
+- `tests/test_server.py::TestSuggestionHints` — scans all scripts and asserts
+  every `--suggest` hint names a registered MCP tool, so a renamed or removed
+  tool can't silently break the escalation chain.
+
 ## [0.2.0] — 2026-11-16
 
 ### Changed

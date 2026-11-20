@@ -185,6 +185,46 @@ class TestExtractFindings:
             {"severity": "INFO", "domain": "disk", "detail": "valid line"}
         ]
 
+    def test_parses_suggestion_hint(self):
+        output = (
+            "FINDING:CRIT:disk: / is 97% full"
+            " [suggest: investigate_disk(verbose=true)]\n"
+        )
+        assert extract_findings(output) == [
+            {
+                "severity": "CRIT",
+                "domain": "disk",
+                "detail": "/ is 97% full",
+                "suggestion": "investigate_disk(verbose=true)",
+            }
+        ]
+
+    def test_no_suggestion_means_no_key(self):
+        output = "FINDING:INFO:disk: / is 40% full\n"
+        findings = extract_findings(output)
+        assert findings == [
+            {"severity": "INFO", "domain": "disk", "detail": "/ is 40% full"}
+        ]
+        assert "suggestion" not in findings[0]
+
+    def test_empty_suggestion_is_dropped(self):
+        output = "FINDING:WARN:disk: / is 90% full [suggest: ]\n"
+        findings = extract_findings(output)
+        assert findings == [
+            {"severity": "WARN", "domain": "disk", "detail": "/ is 90% full"}
+        ]
+
+    def test_brackets_without_suggest_stay_in_detail(self):
+        output = "FINDING:WARN:memory: swap in use: 2048 MB [see vm.swapusage]\n"
+        findings = extract_findings(output)
+        assert findings == [
+            {
+                "severity": "WARN",
+                "domain": "memory",
+                "detail": "swap in use: 2048 MB [see vm.swapusage]",
+            }
+        ]
+
 
 class TestWorstSeverity:
     def test_empty_is_ok(self):

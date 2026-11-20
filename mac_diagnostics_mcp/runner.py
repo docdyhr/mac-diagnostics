@@ -9,18 +9,37 @@ MAX_OUTPUT_BYTES = 500_000
 SCRIPT_TIMEOUT_SECS = 90
 
 # Scripts emit machine-readable lines via scripts/lib-findings.sh:
-#   FINDING:<SEVERITY>:<domain>: <free-text message>
-FINDING_RE = re.compile(r"^FINDING:(INFO|WARN|CRIT):([a-z0-9-]+): (.+)$", re.MULTILINE)
+#   FINDING:<SEVERITY>:<domain>: <free-text message> [suggest: <tool>(<args>)]
+# The trailing "[suggest: ...]" is an optional escalation hint pointing at the
+# next tool to run; it is lifted into a structured "suggestion" field.
+FINDING_RE = re.compile(
+    r"^FINDING:(INFO|WARN|CRIT):([a-z0-9-]+): (.+?)(?:\s\[suggest: ([^\]]*)\])?$",
+    re.MULTILINE,
+)
 
 _SEVERITY_RANK = {"INFO": 0, "WARN": 1, "CRIT": 2}
 
 
 def extract_findings(output: str) -> list[dict[str, str]]:
-    """Pull machine-readable FINDING: lines out of a report."""
-    return [
-        {"severity": m.group(1), "domain": m.group(2), "detail": m.group(3).strip()}
-        for m in FINDING_RE.finditer(output)
-    ]
+    """Pull machine-readable FINDING: lines out of a report.
+
+    A finding carries severity / domain / detail, plus an optional
+    "suggestion" key naming the follow-up MCP tool the script recommends
+    (e.g. "investigate_disk(verbose=true)"). Suggestions are hints, not
+    obligations — the agent decides whether to follow them.
+    """
+    findings = []
+    for m in FINDING_RE.finditer(output):
+        finding = {
+            "severity": m.group(1),
+            "domain": m.group(2),
+            "detail": m.group(3).strip(),
+        }
+        suggestion = (m.group(4) or "").strip()
+        if suggestion:
+            finding["suggestion"] = suggestion
+        findings.append(finding)
+    return findings
 
 
 def worst_severity(findings: list[dict[str, str]]) -> str:

@@ -203,7 +203,7 @@ FINDINGS=$(
   blockers=0
   for assertion in PreventUserIdleSystemSleep PreventSystemSleep PreventUserIdleDisplaySleep; do
     if grep -qE "${assertion}[[:space:]]+1" "$REPORT"; then
-      finding WARN sleep "${assertion} is active — something is keeping the Mac awake"
+      finding --suggest "investigate_battery" WARN sleep "${assertion} is active — something is keeping the Mac awake"
       blockers=$((blockers + 1))
     fi
   done

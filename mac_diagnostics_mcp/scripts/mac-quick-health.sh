@@ -142,9 +142,9 @@ FINDINGS=$(
   disk_pct=$(df -H / | awk 'NR==2 {gsub(/%/, "", $5); print $5}')
   if [[ "$disk_pct" =~ ^[0-9]+$ ]]; then
     if (( disk_pct >= 95 )); then
-      finding CRIT disk "boot volume / is ${disk_pct}% full"
+      finding --suggest "investigate_disk(verbose=true)" CRIT disk "boot volume / is ${disk_pct}% full"
     elif (( disk_pct >= 85 )); then
-      finding WARN disk "boot volume / is ${disk_pct}% full"
+      finding --suggest "investigate_disk(verbose=true)" WARN disk "boot volume / is ${disk_pct}% full"
     else
       finding INFO disk "boot volume / is ${disk_pct}% full"
     fi
@@ -153,9 +153,9 @@ FINDINGS=$(
   mem_free_pct=$(memory_pressure 2>/dev/null | grep -oE 'free percentage: +[0-9]+%' | grep -oE '[0-9]+' || true)
   if [[ -n "$mem_free_pct" ]]; then
     if (( mem_free_pct < 10 )); then
-      finding CRIT memory "system-wide memory free is ${mem_free_pct}% — severe memory pressure"
+      finding --suggest "investigate_cpu_memory(since=1h)" CRIT memory "system-wide memory free is ${mem_free_pct}% — severe memory pressure"
     elif (( mem_free_pct < 30 )); then
-      finding WARN memory "system-wide memory free is ${mem_free_pct}%"
+      finding --suggest "investigate_cpu_memory(since=1h)" WARN memory "system-wide memory free is ${mem_free_pct}%"
     else
       finding INFO memory "system-wide memory free is ${mem_free_pct}%"
     fi
@@ -163,25 +163,25 @@ FINDINGS=$(
 
   swap_used=$(sysctl -n vm.swapusage 2>/dev/null | awk -F'used = ' '{print $2}' | awk '{print $1}' | tr -d 'M' | cut -d. -f1)
   if [[ "$swap_used" =~ ^[0-9]+$ ]] && (( swap_used > 1024 )); then
-    finding WARN memory "swap in use: ${swap_used} MB"
+    finding --suggest "investigate_cpu_memory(since=1h)" WARN memory "swap in use: ${swap_used} MB"
   fi
 
   if grep -q "Network: UNREACHABLE" "$REPORT"; then
-    finding CRIT network "no outbound connectivity (ping 1.1.1.1 failed)"
+    finding --suggest "investigate_network" CRIT network "no outbound connectivity (ping 1.1.1.1 failed)"
   fi
 
   crashes_found=$(grep -oE '[0-9]+ crash report' "$REPORT" | grep -oE '^[0-9]+' | head -1 || true)
   if [[ "$crashes_found" =~ ^[0-9]+$ ]] && (( crashes_found >= 5 )); then
-    finding WARN crashes "${crashes_found} recent crash report(s) in ~/Library/Logs/DiagnosticReports"
+    finding --suggest "investigate_crashes" WARN crashes "${crashes_found} recent crash report(s) in ~/Library/Logs/DiagnosticReports"
   fi
 
   if grep -qE 'PreventUserIdleSystemSleep[[:space:]]+1' "$REPORT"; then
-    finding WARN sleep "a process is actively preventing system sleep (see pmset assertions)"
+    finding --suggest "investigate_sleep" WARN sleep "a process is actively preventing system sleep (see pmset assertions)"
   fi
 
   cpu_limit=$(grep -oE 'CPU_Speed_Limit[[:space:]]*=[[:space:]]*[0-9]+' "$REPORT" | grep -oE '[0-9]+$' | head -1 || true)
   if [[ "$cpu_limit" =~ ^[0-9]+$ ]] && (( cpu_limit < 100 )); then
-    finding WARN thermal "CPU speed limited to ${cpu_limit}% — thermal throttling in effect"
+    finding --suggest "investigate_cpu_memory(since=1h)" WARN thermal "CPU speed limited to ${cpu_limit}% — thermal throttling in effect"
   fi
 )
 printf '%s
