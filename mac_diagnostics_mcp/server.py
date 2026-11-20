@@ -3,6 +3,7 @@ import os
 from fastmcp import FastMCP
 
 from mac_diagnostics_mcp.runner import run_diagnostic_structured
+from mac_diagnostics_mcp.triage import triage_plan
 
 mcp = FastMCP(
     "mac-diagnostics",
@@ -38,6 +39,23 @@ MUTATING = {
 }
 
 ALLOW_MUTATIONS_ENV = "MAC_DIAG_ALLOW_MUTATIONS"
+
+
+@mcp.tool(annotations=READ_ONLY)
+def triage(symptom: str) -> dict:
+    """Map a symptom description to an ordered diagnostic tool plan.
+
+    Deterministic keyword routing ("slow", "battery", "sleep", "crash",
+    "disk", "network", "security", "startup", ...) to the right sequence of
+    tools. Call this first when the user describes a complaint in plain
+    language, then follow the plan; stop when a finding explains the symptom.
+    Runs nothing itself — it only returns the plan.
+
+    Args:
+        symptom: The user's complaint in their own words, e.g. "battery
+            drains overnight" or "Mac feels slow and the fan spins up"
+    """
+    return triage_plan(symptom)
 
 
 @mcp.tool(annotations=READ_ONLY)

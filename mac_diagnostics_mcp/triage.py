@@ -1,0 +1,152 @@
+"""Symptom → diagnostic-plan routing for the triage MCP tool.
+
+Deterministic keyword routing: a symptom string maps to an ordered list of
+tool calls. This centralizes "what should be checked for this complaint" in
+one auditable place instead of scattering it across docstrings and prompts.
+No ML, no heuristics that could silently drift — a lookup table.
+"""
+
+# Each entry: keywords, then an ordered plan of (tool, args, why) steps.
+# Order matters: cheapest/highest-signal first. Every tool named here must be
+# a registered MCP tool — tests/test_server.py enforces this.
+_ROUTES = [
+    (
+        (
+            "slow",
+            "sluggish",
+            "beachball",
+            "spinning",
+            "lag",
+            "frozen",
+            "hot",
+            "fan",
+            "overheat",
+        ),
+        [
+            ("quick_health_check", {}, "fast overview to find the pressured subsystem"),
+            (
+                "investigate_cpu_memory",
+                {"since": "1h"},
+                "CPU hogs, memory pressure, thermal throttling",
+            ),
+            (
+                "investigate_disk",
+                {"verbose": True},
+                "a nearly-full boot volume slows everything",
+            ),
+            ("investigate_startup_items", {}, "too many background services"),
+        ],
+    ),
+    (
+        ("battery", "drain", "draining", "charge"),
+        [
+            ("investigate_battery", {}, "battery health and cycle count first"),
+            (
+                "investigate_sleep",
+                {"since": "12h"},
+                "wake events drain battery while lid is closed",
+            ),
+            ("quick_health_check", {}, "overall state in passing"),
+        ],
+    ),
+    (
+        ("sleep", "wake", "wakes", "woke", "nap"),
+        [
+            (
+                "investigate_sleep",
+                {"since": "12h"},
+                "assertions and wake reasons in the window",
+            ),
+            ("investigate_battery", {}, "if the complaint includes overnight drain"),
+        ],
+    ),
+    (
+        ("crash", "crashes", "panic", "restarts", "shutdown"),
+        [
+            (
+                "investigate_crashes",
+                {"since": "24h"},
+                "crash/panic reports and OOM kills",
+            ),
+            (
+                "investigate_cpu_memory",
+                {"since": "1h"},
+                "OOM kills follow memory pressure",
+            ),
+        ],
+    ),
+    (
+        ("disk", "storage", "full", "space"),
+        [
+            ("investigate_disk", {"verbose": True}, "SMART, free space, snapshots"),
+        ],
+    ),
+    (
+        ("network", "wifi", "wi-fi", "internet", "dns", "offline", "connection"),
+        [
+            ("investigate_network", {}, "connectivity, DNS, routing"),
+            ("quick_health_check", {}, "rules out a wider system problem"),
+        ],
+    ),
+    (
+        ("security", "malware", "virus", "hacked", "suspicious"),
+        [
+            ("security_audit", {}, "baseline controls and persistence spot-check"),
+            ("investigate_startup_items", {}, "full launch-services picture"),
+            ("list_mcp_servers", {}, "MCP configs are attack surface on a dev machine"),
+        ],
+    ),
+    (
+        ("startup", "login", "boot", "launch"),
+        [
+            ("investigate_startup_items", {}, "agents, daemons, login items"),
+            ("security_audit", {}, "unsigned or temp-path persistence items"),
+        ],
+    ),
+]
+
+_FALLBACK_NOTE = (
+    "No symptom keyword matched. Start with quick_health_check and follow its "
+    "findings. Known symptom families: slow, battery, sleep, crash, disk, "
+    "network, security, startup."
+)
+
+
+def triage_plan(symptom: str) -> dict:
+    """Map a symptom description to an ordered diagnostic tool plan."""
+    text = symptom.lower()
+    plan = []
+    matched = []
+    for keywords, steps in _ROUTES:
+        hit = [k for k in keywords if k in text]
+        if hit:
+            matched.extend(hit)
+            for tool, args, why in steps:
+                # First route to claim a tool wins; later routes don't re-add it.
+                if not any(step["tool"] == tool for step in plan):
+                    plan.append({"tool": tool, "args": args, "why": why})
+
+    if not plan:
+        return {
+            "symptom": symptom,
+            "matched": [],
+            "plan": [
+                {
+                    "tool": "quick_health_check",
+                    "args": {},
+                    "why": "default starting point",
+                }
+            ],
+            "note": _FALLBACK_NOTE,
+        }
+
+    lines = [
+        f"{i}. {s['tool']}({s['args']}) — {s['why']}" for i, s in enumerate(plan, 1)
+    ]
+    return {
+        "symptom": symptom,
+        "matched": sorted(set(matched)),
+        "plan": plan,
+        "note": "Run the steps in order; stop when a finding explains the symptom.\n"
+        + "\n".join(lines),
+    }

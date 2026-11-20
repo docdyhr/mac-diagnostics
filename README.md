@@ -97,7 +97,7 @@ venv instead:
 
 ### Tools
 
-The server exposes 12 tools. Each returns a structured result:
+The server exposes 13 tools. Each returns a structured result:
 `status` (`ok` / `info` / `warn` / `crit`), a machine-readable `findings`
 list, and the full prose `report`. Check `findings` first; read the report
 only for detail.
@@ -110,6 +110,7 @@ lives in `~/.local/state/mac-diagnostics/`; see
 
 | Tool | Description | Mutates? |
 |---|---|---|
+| `triage` | Map a symptom in plain language to an ordered tool plan | no |
 | `quick_health_check` | Fast 30-second overview | no |
 | `investigate_sleep` | Sleep blockers, wake reasons | no |
 | `investigate_cpu_memory` | CPU usage, memory pressure | no |

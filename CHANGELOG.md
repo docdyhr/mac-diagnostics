@@ -6,6 +6,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **`triage` MCP tool** (PRD 0.4.0 item 6) — maps a symptom in plain
+  language ("battery drains overnight", "Mac feels slow") to an ordered
+  diagnostic tool plan. Deterministic keyword routing in
+  `mac_diagnostics_mcp/triage.py`: 8 symptom families (slow, battery, sleep,
+  crash, disk, network, security, startup), first route to claim a tool
+  wins, unknown symptoms fall back to `quick_health_check`. Runs nothing
+  itself. Tests assert every route names a registered tool, so a renamed
+  tool can't silently break routing.
 - **Baselines & diffs** (PRD 0.4.0 item 5; design: docs/baselines-design.md).
   Every server-side run now records its findings to
   `~/.local/state/mac-diagnostics/<script>.jsonl` (XDG state home,

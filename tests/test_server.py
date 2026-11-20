@@ -20,6 +20,7 @@ READ_ONLY_TOOLS = {
     "list_mcp_servers",
     "inspect_node_packages",
     "security_audit",
+    "triage",
 }
 
 
@@ -99,9 +100,48 @@ def test_all_read_only_tools_accept_compare_last():
         return {t.name: t for t in await client.list_tools()}
 
     tools = run(body)
-    for name in READ_ONLY_TOOLS:
+    # triage runs no diagnostic, so it has no findings to diff
+    for name in READ_ONLY_TOOLS - {"triage"}:
         props = tools[name].inputSchema.get("properties", {})
         assert "compare_last" in props, f"{name}: missing compare_last parameter"
+
+
+class TestTriage:
+    def test_registered_and_read_only(self):
+        async def body(client):
+            return {t.name: t for t in await client.list_tools()}
+
+        tools = run(body)
+        assert "triage" in tools
+        assert tools["triage"].annotations.readOnlyHint is True
+
+    def test_battery_symptom_routes_battery_first(self):
+        result = run(
+            lambda c: c.call_tool("triage", {"symptom": "battery drains overnight"})
+        )
+        plan = result.structured_content["plan"]
+        assert plan[0]["tool"] == "investigate_battery"
+        assert "investigate_sleep" in [s["tool"] for s in plan]
+
+    def test_unknown_symptom_falls_back_to_quick_health(self):
+        result = run(lambda c: c.call_tool("triage", {"symptom": "it is being weird"}))
+        plan = result.structured_content["plan"]
+        assert plan == [
+            {"tool": "quick_health_check", "args": {}, "why": "default starting point"}
+        ]
+
+    def test_every_plan_step_names_a_registered_tool(self):
+        async def body(client):
+            return {t.name for t in await client.list_tools()}
+
+        registered = run(body)
+        from mac_diagnostics_mcp.triage import _ROUTES
+
+        for _keywords, steps in _ROUTES:
+            for tool, _args, _why in steps:
+                assert tool in registered, (
+                    f"triage routes to unregistered tool {tool!r}"
+                )
 
 
 class TestSuggestionHints:
