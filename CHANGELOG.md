@@ -6,6 +6,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **`security_audit` MCP tool** (`mac-security.sh`; PRD 0.3.0 item 3) — a
+  read-only audit of macOS baseline security controls: FileVault (CRIT if
+  off), SIP (CRIT if disabled), Gatekeeper, XProtect version, application
+  firewall state/stealth, sharing services via listening TCP ports (SSH,
+  VNC, ARD, AFP), account hygiene (automatic login, guest account,
+  screensaver password, admin users), and a code-signing spot-check of
+  third-party persistence items (unsigned binaries and temp-path programs
+  get WARN with a suggestion to run `investigate_startup_items`; scripts
+  like .sh are expected-unsigned INFO, not WARN). All checks are cheap
+  (seconds, no `log show`), and every finding parses only normalized
+  `KEY: value` report lines, never prose.
+- **`security_review` workflow prompt** — chains `security_audit` →
+  `investigate_startup_items` → `list_mcp_servers` with instructions to
+  treat WARNs as configuration choices to confirm, not automatic problems.
 - **Conditional-depth checks** (PRD 0.3.0 item 2). The expensive unified-log
   (`log show`) checks in `mac-sleep-investigate.sh` (4 checks),
   `mac-crashes.sh` (5 checks), and `mac-cpu-memory.sh` (2 checks) now run

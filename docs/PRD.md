@@ -96,7 +96,7 @@ independently shippable; later items build on earlier ones).
 |---|---------|-------|--------|
 | 1 | Findings escalation hints (`suggest:` field) ✅ **shipped 2026-11-20** (Unreleased) | Architectural — gives every tool a "what next" graph | M |
 | 2 | Conditional-depth checks with visible `SKIPPED:` lines ✅ **shipped 2026-11-20** (Unreleased) | Bounds runtime by relevance, not just timeout | M |
-| 3 | `security_audit` tool (`mac-security.sh`) | Closes the largest coverage gap | L |
+| 3 | `security_audit` tool (`mac-security.sh`) ✅ **shipped 2026-11-20** (Unreleased) | Closes the largest coverage gap | L |
 | 4 | Startup-items assessment upgrade (unsigned/suspicious flags) | Small increment once #3 establishes the pattern | S |
 
 ### P1 — release 0.4.0: "Memory + everyday complaints"

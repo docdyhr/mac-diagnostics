@@ -144,6 +144,21 @@ def investigate_startup_items() -> dict:
 
 
 @mcp.tool(annotations=READ_ONLY)
+def security_audit() -> dict:
+    """Audit macOS security posture — read-only snapshot of built-in controls.
+
+    Checks FileVault, SIP, Gatekeeper, XProtect version, application firewall
+    (state/stealth), sharing services via listening TCP ports (SSH, VNC, ARD,
+    AFP), account hygiene (automatic login, guest account, screensaver
+    password, admin users), and spot-checks third-party persistence items for
+    unsigned binaries and temp-path programs. Not a malware scanner — a
+    baseline-controls audit. Follow up startup warnings with
+    investigate_startup_items.
+    """
+    return run_diagnostic_structured("mac-security.sh")
+
+
+@mcp.tool(annotations=READ_ONLY)
 def list_mcp_servers() -> dict:
     """Audit MCP server configs across AI clients.
 
@@ -262,6 +277,27 @@ def weekly_maintenance() -> str:
         "requires the server to allow mutations.\n"
         "5. Report a short summary: what's healthy, what needs attention, "
         "what the user decided about updates."
+    )
+
+
+@mcp.prompt()
+def security_review() -> str:
+    """Guided workflow: baseline security review of this Mac."""
+    return (
+        "Do a baseline security review:\n"
+        "1. Call security_audit and read its `findings` first — CRIT items "
+        "(FileVault off, SIP disabled) are the headline; WARN items are "
+        "configuration choices to confirm with the user, not necessarily "
+        "problems.\n"
+        "2. Follow up on startup warnings (unsigned or temp-path persistence "
+        "items) with investigate_startup_items to see the full launch services "
+        "picture and identify what each item belongs to.\n"
+        "3. Call list_mcp_servers — MCP configs are part of the attack surface "
+        "on a developer machine; flag any with broken paths.\n"
+        "4. Summarize as: baseline protections (on/off), exposure the user "
+        "should confirm (listening services, autologin, guest account), and "
+        "persistence items worth a closer look. Every claim must cite a "
+        "finding — do not speculate beyond the data."
     )
 
 

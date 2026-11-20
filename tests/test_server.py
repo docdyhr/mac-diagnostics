@@ -19,6 +19,7 @@ READ_ONLY_TOOLS = {
     "investigate_startup_items",
     "list_mcp_servers",
     "inspect_node_packages",
+    "security_audit",
 }
 
 
