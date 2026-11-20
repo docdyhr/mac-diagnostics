@@ -103,7 +103,7 @@ independently shippable; later items build on earlier ones).
 
 | # | Feature | Value | Effort |
 |---|---------|-------|--------|
-| 5 | Baselines & diffs (`--compare-last`, per-run findings state) | Only feature that adds true judgment; makes `weekly_maintenance` worthwhile | L |
+| 5 | Baselines & diffs (`--compare-last`, per-run findings state) — design note: [baselines-design.md](baselines-design.md) | Only feature that adds true judgment; makes `weekly_maintenance` worthwhile | L |
 | 6 | `triage(symptom)` tool → ordered tool plan | Centralizes symptom→checks routing knowledge | M |
 | 7 | Time Machine / backup health | Highest-frequency silent-failure domain | M |
 | 8 | Storage breakdown ("disk full of what") | Natural follow-up to disk findings via escalation hints | M |
@@ -216,8 +216,11 @@ full security audit.
    `tests/test_server.py::TestSuggestionHints` (scans scripts, asserts every
    hint names a registered tool) — no runtime startup cost, and CI fails
    loudly on a stale hint.
-2. Baselines state location: `~/.local/state/mac-diagnostics/` vs.
-   XDG-style config dir; needs to work under `uvx` without a checkout.
+2. ~~Baselines state location~~ **Resolved 2026-11-20** (see
+   [baselines-design.md](baselines-design.md)): `~/.local/state/mac-diagnostics/`
+   (XDG state home), one JSONL file per script, `0700`/`0600` permissions,
+   works under `uvx`. State logic lives in `runner.py`; scripts stay
+   stateless.
 3. Does conditional depth change the findings contract version? Proposal:
    treat `suggest:` and `SKIPPED:` as additive, contract stays v1;
    revisit if a client needs to distinguish.
