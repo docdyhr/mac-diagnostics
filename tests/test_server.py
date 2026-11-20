@@ -21,6 +21,9 @@ READ_ONLY_TOOLS = {
     "inspect_node_packages",
     "security_audit",
     "triage",
+    "backup_audit",
+    "storage_breakdown",
+    "wifi_quality",
 }
 
 

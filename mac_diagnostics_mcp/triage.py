@@ -78,11 +78,30 @@ _ROUTES = [
     (
         ("disk", "storage", "full", "space"),
         [
+            ("storage_breakdown", {}, "what is actually consuming the volume"),
             ("investigate_disk", {"verbose": True}, "SMART, free space, snapshots"),
         ],
     ),
     (
-        ("network", "wifi", "wi-fi", "internet", "dns", "offline", "connection"),
+        ("backup", "time machine", "timemachine"),
+        [
+            ("backup_audit", {}, "destination, last-backup age, snapshot usage"),
+            ("investigate_disk", {}, "backup destination lives on disk"),
+        ],
+    ),
+    (
+        ("wifi", "wi-fi", "signal"),
+        [
+            ("wifi_quality", {}, "RSSI, noise, SNR, channel, transmit rate"),
+            (
+                "investigate_network",
+                {},
+                "link is fine but internet broken? connectivity next",
+            ),
+        ],
+    ),
+    (
+        ("network", "internet", "dns", "offline", "connection"),
         [
             ("investigate_network", {}, "connectivity, DNS, routing"),
             ("quick_health_check", {}, "rules out a wider system problem"),

@@ -97,7 +97,7 @@ venv instead:
 
 ### Tools
 
-The server exposes 13 tools. Each returns a structured result:
+The server exposes 16 tools. Each returns a structured result:
 `status` (`ok` / `info` / `warn` / `crit`), a machine-readable `findings`
 list, and the full prose `report`. Check `findings` first; read the report
 only for detail.
@@ -120,6 +120,9 @@ lives in `~/.local/state/mac-diagnostics/`; see
 | `investigate_battery` | Battery health, cycle count | no |
 | `investigate_startup_items` | Launch agents and daemons, with code-signing assessment | no |
 | `security_audit` | FileVault, SIP, firewall, sharing, persistence spot-check | no |
+| `backup_audit` | Time Machine destination, last-backup age, snapshots | no |
+| `storage_breakdown` | What is consuming the boot volume | no |
+| `wifi_quality` | Wi-Fi RSSI, noise, SNR, channel, Tx rate | no |
 | `list_mcp_servers` | Audit MCP configs across AI clients | no |
 | `inspect_node_packages` | Node/Bun ecosystem audit and update report | no |
 | `update_node_packages` | Apply npm/bun updates (dry-run by default) | **only with `apply=true`** |

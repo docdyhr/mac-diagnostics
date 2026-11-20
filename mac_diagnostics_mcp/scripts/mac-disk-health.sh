@@ -161,9 +161,9 @@ FINDINGS=$(
   disk_pct=$(df -H / | awk 'NR==2 {gsub(/%/, "", $5); print $5}')
   if [[ "$disk_pct" =~ ^[0-9]+$ ]]; then
     if (( disk_pct >= 95 )); then
-      finding CRIT disk "boot volume / is ${disk_pct}% full"
+      finding --suggest "storage_breakdown" CRIT disk "boot volume / is ${disk_pct}% full"
     elif (( disk_pct >= 85 )); then
-      finding WARN disk "boot volume / is ${disk_pct}% full"
+      finding --suggest "storage_breakdown" WARN disk "boot volume / is ${disk_pct}% full"
     else
       finding INFO disk "boot volume / is ${disk_pct}% full"
     fi

@@ -3,17 +3,38 @@
 All notable changes to this project will be documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.4.0] — 2026-11-21
 
 ### Added
+- **`backup_audit` MCP tool** (`mac-backup.sh`; PRD 0.4.0 item 7) — Time
+  Machine health: destination configured (CRIT if none), automatic backups
+  enabled, last successful backup age (WARN >3 days, CRIT >7 days), backup
+  currently running, local snapshot count (suggests `storage_breakdown`).
+- **`storage_breakdown` MCP tool** (`mac-storage.sh`; PRD 0.4.0 item 8) —
+  answers "disk full of what?": overall usage, purgeable GB, local
+  snapshots, and bounded per-directory `du` of the classic heavyweight
+  directories (>=10 GB → WARN, >=5 GB → INFO). Each `du` has its own 8s
+  timeout so one slow directory degrades to "unknown" instead of eating the
+  whole report.
+- **`wifi_quality` MCP tool** (`mac-wifi.sh`; PRD 0.4.0 item 9) — Wi-Fi
+  link quality: RSSI (WARN < -70 dBm), noise, SNR (WARN < 15 dB), channel,
+  transmit rate. SSID presence is reported as yes/no — network names are
+  identifying and findings don't need them.
 - **`triage` MCP tool** (PRD 0.4.0 item 6) — maps a symptom in plain
   language ("battery drains overnight", "Mac feels slow") to an ordered
   diagnostic tool plan. Deterministic keyword routing in
-  `mac_diagnostics_mcp/triage.py`: 8 symptom families (slow, battery, sleep,
-  crash, disk, network, security, startup), first route to claim a tool
-  wins, unknown symptoms fall back to `quick_health_check`. Runs nothing
-  itself. Tests assert every route names a registered tool, so a renamed
-  tool can't silently break routing.
+  `mac_diagnostics_mcp/triage.py`: 10 symptom families (slow, battery,
+  sleep, crash, disk, backup, wifi, network, security, startup), first
+  route to claim a tool wins, unknown symptoms fall back to
+  `quick_health_check`. Runs nothing itself. Tests assert every route names
+  a registered tool, so a renamed tool can't silently break routing.
+
+### Changed
+- `investigate_disk` disk-full findings now suggest `storage_breakdown`
+  (the "full of what?" tool) instead of nothing.
+- `triage` disk route leads with `storage_breakdown`; wifi keywords route
+  to `wifi_quality` before `investigate_network`; new backup family routes
+  to `backup_audit`.
 - **Baselines & diffs** (PRD 0.4.0 item 5; design: docs/baselines-design.md).
   Every server-side run now records its findings to
   `~/.local/state/mac-diagnostics/<script>.jsonl` (XDG state home,

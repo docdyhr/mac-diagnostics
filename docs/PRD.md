@@ -105,9 +105,9 @@ independently shippable; later items build on earlier ones).
 |---|---------|-------|--------|
 | 5 | Baselines & diffs (`--compare-last`, per-run findings state) ✅ **shipped 2026-11-20** (Unreleased) — [design note](baselines-design.md) | Only feature that adds true judgment; makes `weekly_maintenance` worthwhile | L |
 | 6 | `triage(symptom)` tool → ordered tool plan ✅ **shipped 2026-11-20** (Unreleased) | Centralizes symptom→checks routing knowledge | M |
-| 7 | Time Machine / backup health | Highest-frequency silent-failure domain | M |
-| 8 | Storage breakdown ("disk full of what") | Natural follow-up to disk findings via escalation hints | M |
-| 9 | Wi-Fi quality (RSSI, noise, channel, PHY rate) | Complements network connectivity checks | M |
+| 7 | Time Machine / backup health ✅ **shipped 2026-11-21** (0.4.0) | Highest-frequency silent-failure domain | M |
+| 8 | Storage breakdown ("disk full of what") ✅ **shipped 2026-11-21** (0.4.0) | Natural follow-up to disk findings via escalation hints | M |
+| 9 | Wi-Fi quality (RSSI, noise, channel, PHY rate) ✅ **shipped 2026-11-21** (0.4.0) | Complements network connectivity checks | M |
 
 ### P2 — backlog
 

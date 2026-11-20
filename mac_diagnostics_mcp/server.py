@@ -212,6 +212,46 @@ def security_audit(compare_last: bool = False) -> dict:
 
 
 @mcp.tool(annotations=READ_ONLY)
+def backup_audit(compare_last: bool = False) -> dict:
+    """Audit Time Machine backup health.
+
+    Checks destination configured (CRIT if none), automatic backups enabled,
+    last successful backup age (WARN >3 days, CRIT >7 days), whether a backup
+    is running now, and local snapshot usage.
+    Set compare_last=True to diff findings against the previous run
+    with the same parameters.
+    """
+    return run_diagnostic_structured("mac-backup.sh", compare_last=compare_last)
+
+
+@mcp.tool(annotations=READ_ONLY)
+def storage_breakdown(compare_last: bool = False) -> dict:
+    """Break down what is consuming the boot volume.
+
+    Overall usage, purgeable space, local Time Machine snapshots, and the
+    size of the usual heavyweight directories (Xcode DerivedData,
+    CoreSimulator, Containers, Docker, iOS backups, Downloads, caches).
+    Follow-up for "the disk is full — of what?" after investigate_disk.
+    Set compare_last=True to diff findings against the previous run
+    with the same parameters.
+    """
+    return run_diagnostic_structured("mac-storage.sh", compare_last=compare_last)
+
+
+@mcp.tool(annotations=READ_ONLY)
+def wifi_quality(compare_last: bool = False) -> dict:
+    """Measure Wi-Fi link quality: RSSI, noise, SNR, channel, transmit rate.
+
+    Complements investigate_network (which tests connectivity, not signal
+    quality). RSSI >= -60 dBm is strong, < -70 is weak; SNR < 15 dB means
+    interference. The SSID is not reported — network names are identifying.
+    Set compare_last=True to diff findings against the previous run
+    with the same parameters.
+    """
+    return run_diagnostic_structured("mac-wifi.sh", compare_last=compare_last)
+
+
+@mcp.tool(annotations=READ_ONLY)
 def list_mcp_servers(compare_last: bool = False) -> dict:
     """Audit MCP server configs across AI clients.
 
