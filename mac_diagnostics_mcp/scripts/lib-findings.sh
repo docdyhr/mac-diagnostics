@@ -33,3 +33,25 @@ finding() {
     echo "FINDING:${severity}:${domain}: $*"
   fi
 }
+
+# Conditional-depth checks. Expensive checks (e.g. `log show`) should only run
+# when a cheap trigger fired or the caller passed --deep. When a check is
+# skipped, record it with skip_check and print_skipped_checks emits visible
+# SKIPPED: lines in the report — skipping is never silent, and each line names
+# the override (--deep) so an agent can force the full run.
+SKIPPED_CHECKS=()
+
+skip_check() {
+  SKIPPED_CHECKS+=("$1")
+  echo "Skipped (no trigger; --deep forces): $1" >&2
+}
+
+# Prints the skipped-checks section. Requires the script's section() helper.
+print_skipped_checks() {
+  ((${#SKIPPED_CHECKS[@]} == 0)) && return 0
+  local c
+  section "Skipped checks (no trigger; re-run with --deep to force)"
+  for c in "${SKIPPED_CHECKS[@]}"; do
+    echo "SKIPPED: $c (no trigger; use --deep to force)"
+  done
+}

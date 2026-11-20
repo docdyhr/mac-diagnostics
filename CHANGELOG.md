@@ -6,6 +6,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Conditional-depth checks** (PRD 0.3.0 item 2). The expensive unified-log
+  (`log show`) checks in `mac-sleep-investigate.sh` (4 checks),
+  `mac-crashes.sh` (5 checks), and `mac-cpu-memory.sh` (2 checks) now run
+  only when a cheap trigger fires — or when the caller passes `--deep`
+  (exposed as `deep: bool = False` on the `investigate_sleep`,
+  `investigate_crashes`, and `investigate_cpu_memory` MCP tools). Triggers:
+  active sleep blocker / explicit `--until` window / >20 recent wakes
+  (sleep); crash or panic reports on disk (crashes); memory free <30%, swap
+  >1 GB, or active thermal throttling (cpu-memory). Skipped checks are never
+  silent: each is listed as `SKIPPED: <check> (no trigger; use --deep to
+  force)` in a report section, plus an INFO finding noting how many checks
+  were skipped and how to force them.
 - **Escalation hints in findings** (PRD 0.3.0 item 1). A finding can now carry
   a follow-up tool suggestion:
   `FINDING:WARN:disk: / is 92% full [suggest: investigate_disk(verbose=true)]`.

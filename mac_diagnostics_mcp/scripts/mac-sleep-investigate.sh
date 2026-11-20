@@ -9,6 +9,7 @@ UNTIL=""
 STDOUT_MODE=0
 OUTDIR=""
 VERBOSE=0
+DEEP=0
 
 usage() {
   cat <<EOF
@@ -26,6 +27,7 @@ Options:
   --out ~/Desktop/report-folder          Output folder
   --stdout                               Print report to stdout when done (used by MCP server)
   --verbose                              More log output
+  --deep                                 Force expensive checks (log show) even without a trigger
   -h, --help                             Show help
 
 Examples:
@@ -46,6 +48,8 @@ while [[ $# -gt 0 ]]; do
       STDOUT_MODE=1; shift ;;
     --verbose)
       VERBOSE=1; shift ;;
+    --deep)
+      DEEP=1; shift ;;
     -h|--help)
       usage; exit 0 ;;
     *)
@@ -162,21 +166,46 @@ else
   LOG_TIME_ARGS=(--last "$SINCE")
 fi
 
-run "Wake reasons from unified log" \
-  log show "${LOG_TIME_ARGS[@]}" --style syslog \
-  --predicate 'eventMessage CONTAINS[c] "Wake reason"'
+# Conditional depth: the four `log show` checks below are the expensive part
+# of this script (~35s budget each). Run them only when a cheap trigger fired
+# or --deep was passed; otherwise record them as SKIPPED in the report so the
+# gap is visible and can be forced open.
+# Gate probes run inline, so each is bounded by `timeout` — an unbounded
+# probe can hang (observed: pmset -g thermlog under a restricted session).
+blockers_now=$(timeout 10 pmset -g assertions 2>/dev/null | grep -cE '(PreventUserIdleSystemSleep|PreventSystemSleep|PreventUserIdleDisplaySleep)[[:space:]]+1' || true)
+recent_wakes=$(timeout 15 pmset -g log 2>/dev/null | grep -c 'Wake reason' || true)
+RUN_LOG_SHOW=0
+(( DEEP )) && RUN_LOG_SHOW=1
+# An explicit --until window means a targeted incident: always run the logs.
+[[ -n "$UNTIL" ]] && RUN_LOG_SHOW=1
+(( blockers_now > 0 )) && RUN_LOG_SHOW=1
+if [[ "$recent_wakes" =~ ^[0-9]+$ ]] && (( recent_wakes > 20 )); then
+  RUN_LOG_SHOW=1
+fi
+echo "log-show gate: RUN_LOG_SHOW=$RUN_LOG_SHOW (blockers_now=$blockers_now recent_wakes=$recent_wakes deep=$DEEP)" >&2
 
-run "Sleep / wake / darkwake events from unified log" \
-  log show "${LOG_TIME_ARGS[@]}" --style syslog \
-  --predicate 'eventMessage CONTAINS[c] "Entering Sleep" OR eventMessage CONTAINS[c] "Wake" OR eventMessage CONTAINS[c] "DarkWake" OR eventMessage CONTAINS[c] "SleepService"'
+if (( RUN_LOG_SHOW )); then
+  run "Wake reasons from unified log" \
+    log show "${LOG_TIME_ARGS[@]}" --style syslog \
+    --predicate 'eventMessage CONTAINS[c] "Wake reason"'
 
-run "Powerd assertions from unified log" \
-  log show "${LOG_TIME_ARGS[@]}" --style syslog \
-  --predicate 'process == "powerd" AND (eventMessage CONTAINS[c] "assertion" OR eventMessage CONTAINS[c] "prevent" OR eventMessage CONTAINS[c] "sleep")'
+  run "Sleep / wake / darkwake events from unified log" \
+    log show "${LOG_TIME_ARGS[@]}" --style syslog \
+    --predicate 'eventMessage CONTAINS[c] "Entering Sleep" OR eventMessage CONTAINS[c] "Wake" OR eventMessage CONTAINS[c] "DarkWake" OR eventMessage CONTAINS[c] "SleepService"'
 
-run "Login / logout related events" \
-  log show "${LOG_TIME_ARGS[@]}" --style syslog \
-  --predicate 'eventMessage CONTAINS[c] "logout" OR eventMessage CONTAINS[c] "loginwindow" OR process == "loginwindow"'
+  run "Powerd assertions from unified log" \
+    log show "${LOG_TIME_ARGS[@]}" --style syslog \
+    --predicate 'process == "powerd" AND (eventMessage CONTAINS[c] "assertion" OR eventMessage CONTAINS[c] "prevent" OR eventMessage CONTAINS[c] "sleep")'
+
+  run "Login / logout related events" \
+    log show "${LOG_TIME_ARGS[@]}" --style syslog \
+    --predicate 'eventMessage CONTAINS[c] "logout" OR eventMessage CONTAINS[c] "loginwindow" OR process == "loginwindow"'
+else
+  skip_check "Wake reasons from unified log"
+  skip_check "Sleep / wake / darkwake events from unified log"
+  skip_check "Powerd assertions from unified log"
+  skip_check "Login / logout related events"
+fi
 
 run "Non-Apple launch agents" \
   bash -c "launchctl list | grep -viE 'com\\.apple|^PID|^-' | sort"
@@ -196,9 +225,15 @@ fi
 
 collect_jobs
 
+print_skipped_checks >> "$REPORT"
+
 # Machine-readable findings for agent consumers, parsed from the report.
 FINDINGS=$(
   section "Machine-readable findings"
+
+  if ((${#SKIPPED_CHECKS[@]} > 0)); then
+    finding INFO sleep "${#SKIPPED_CHECKS[@]} expensive unified-log check(s) skipped — no trigger; re-run with deep=true to force"
+  fi
 
   blockers=0
   for assertion in PreventUserIdleSystemSleep PreventSystemSleep PreventUserIdleDisplaySleep; do

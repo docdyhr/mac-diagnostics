@@ -49,31 +49,48 @@ def quick_health_check() -> dict:
 
 @mcp.tool(annotations=READ_ONLY)
 def investigate_sleep(
-    since: str = "12h", until: str | None = None, verbose: bool = False
+    since: str = "12h",
+    until: str | None = None,
+    verbose: bool = False,
+    deep: bool = False,
 ) -> dict:
     """Investigate why macOS did not sleep or is waking unexpectedly.
     Checks pmset assertions, power settings, wake reasons, and sleep-blocking processes.
+
+    The expensive unified-log checks run only when a cheap trigger fires (active
+    sleep blocker, explicit until window, many recent wakes) or deep=True;
+    skipped checks are listed as SKIPPED lines in the report.
 
     Args:
         since: How far back to look — e.g. "12h", "24h", "2026-05-21 22:00"
         until: Optional end time — e.g. "2026-05-22 08:00"
         verbose: Include full pmset log (much larger output)
+        deep: Force the expensive unified-log checks even without a trigger
     """
     return run_diagnostic_structured(
-        "mac-sleep-investigate.sh", since=since, until=until, verbose=verbose
+        "mac-sleep-investigate.sh",
+        since=since,
+        until=until,
+        verbose=verbose,
+        deep=deep,
     )
 
 
 @mcp.tool(annotations=READ_ONLY)
-def investigate_cpu_memory(since: str = "1h") -> dict:
+def investigate_cpu_memory(since: str = "1h", deep: bool = False) -> dict:
     """Diagnose high CPU usage, memory pressure, and swap activity.
     Collects top processes, vm_stat, memory pressure level, and thermal throttling
     events.
 
+    The expensive unified-log checks run only when a cheap trigger fires
+    (memory pressure, swap in use, active thermal throttling) or deep=True;
+    skipped checks are listed as SKIPPED lines in the report.
+
     Args:
         since: How far back to check unified log — e.g. "1h", "2h"
+        deep: Force the expensive unified-log checks even without a trigger
     """
-    return run_diagnostic_structured("mac-cpu-memory.sh", since=since)
+    return run_diagnostic_structured("mac-cpu-memory.sh", since=since, deep=deep)
 
 
 @mcp.tool(annotations=READ_ONLY)
@@ -95,14 +112,19 @@ def investigate_network() -> dict:
 
 
 @mcp.tool(annotations=READ_ONLY)
-def investigate_crashes(since: str = "24h") -> dict:
+def investigate_crashes(since: str = "24h", deep: bool = False) -> dict:
     """Collect recent app crash logs, system panics, OOM kills, and watchdog
     terminations.
 
+    The expensive unified-log checks run only when crash/panic reports exist
+    on disk or deep=True; skipped checks are listed as SKIPPED lines in the
+    report.
+
     Args:
         since: How far back to look — e.g. "24h", "48h", "2026-05-21 10:00"
+        deep: Force the expensive unified-log checks even without a trigger
     """
-    return run_diagnostic_structured("mac-crashes.sh", since=since)
+    return run_diagnostic_structured("mac-crashes.sh", since=since, deep=deep)
 
 
 @mcp.tool(annotations=READ_ONLY)

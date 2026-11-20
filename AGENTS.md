@@ -60,6 +60,19 @@ Blocks that parse `$REPORT` must collect into `FINDINGS=$(...)` and append
 afterwards (shellcheck SC2094: never read and append the same file in one
 block).
 
+### Conditional-depth checks
+
+Scripts with expensive checks (`log show` — currently sleep, crashes, and
+cpu-memory) gate them behind cheap triggers computed from live commands
+(`pmset -g assertions`, `memory_pressure`, crash-report file counts), plus a
+`--deep` flag that forces everything. Skipped checks are recorded via
+`skip_check()` / `print_skipped_checks()` in `lib-findings.sh` and appear in
+the report as `SKIPPED: <check> (no trigger; use --deep to force)` — skipping
+is never silent, and an INFO finding states how many checks were skipped. The
+MCP tools expose this as `deep: bool = False`. When adding an expensive check
+to a script, gate it the same way; keep triggers cheap (sub-second) and
+compute them before launching jobs.
+
 ### Things to know
 
 - **Bounded output and runtime are load-bearing.** `runner.py` caps scripts

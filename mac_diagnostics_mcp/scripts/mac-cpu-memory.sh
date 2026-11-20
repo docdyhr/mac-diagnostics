@@ -7,6 +7,7 @@ source "$(dirname "$0")/lib-findings.sh"
 STDOUT_MODE=0
 SINCE="1h"
 OUTDIR=""
+DEEP=0
 
 usage() {
   cat <<EOF
@@ -21,6 +22,7 @@ Options:
   --since "1h"   How far back to check logs (default: 1h)
   --out PATH     Output folder
   --stdout       Print report to stdout when done (used by MCP server)
+  --deep         Force expensive checks (log show) even without a trigger
   -h, --help     Show help
 
 Examples:
@@ -34,6 +36,7 @@ while [[ $# -gt 0 ]]; do
     --since) SINCE="$2"; shift 2 ;;
     --out) OUTDIR="$2"; shift 2 ;;
     --stdout) STDOUT_MODE=1; shift ;;
+    --deep) DEEP=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown option: $1"; usage; exit 1 ;;
   esac
@@ -139,22 +142,49 @@ run "Virtual memory statistics" \
 run "Swap usage" \
   sysctl vm.swapusage
 
-run "Memory pressure events (unified log)" \
-  log show "${LOG_TIME_ARGS[@]}" --style syslog \
-  --predicate 'eventMessage CONTAINS[c] "memory pressure" OR eventMessage CONTAINS[c] "compressor" OR eventMessage CONTAINS[c] "jetsam" OR eventMessage CONTAINS[c] "swap"'
+# Conditional depth: the two `log show` checks are the expensive part of
+# this script (~35s budget each). Run them only when a cheap signal suggests
+# memory pressure / throttling, or --deep was passed; otherwise record them
+# as SKIPPED in the report so the gap is visible and can be forced open.
+# Gate probes run inline, so each is bounded by `timeout` — an unbounded
+# probe can hang (observed: pmset -g thermlog under a restricted session).
+mem_free_now=$(timeout 5 memory_pressure 2>/dev/null | grep -oE 'free percentage: +[0-9]+%' | grep -oE '[0-9]+' || true)
+swap_now=$(timeout 5 sysctl -n vm.swapusage 2>/dev/null | awk -F'used = ' '{print $2}' | awk '{print $1}' | tr -d 'M' | cut -d. -f1)
+cpu_limit_now=$(timeout 5 pmset -g thermlog 2>/dev/null | grep -oE 'CPU_Speed_Limit[[:space:]]*=[[:space:]]*[0-9]+' | grep -oE '[0-9]+$' | head -1 || true)
+RUN_LOG_SHOW=0
+(( DEEP )) && RUN_LOG_SHOW=1
+[[ "$mem_free_now" =~ ^[0-9]+$ ]] && (( mem_free_now < 30 )) && RUN_LOG_SHOW=1
+[[ "$swap_now" =~ ^[0-9]+$ ]] && (( swap_now > 1024 )) && RUN_LOG_SHOW=1
+[[ "$cpu_limit_now" =~ ^[0-9]+$ ]] && (( cpu_limit_now < 100 )) && RUN_LOG_SHOW=1
+echo "log-show gate: RUN_LOG_SHOW=$RUN_LOG_SHOW (mem_free_now=${mem_free_now:-?} swap_now=${swap_now:-?} cpu_limit_now=${cpu_limit_now:-?} deep=$DEEP)" >&2
 
-run "CPU throttle / thermal events (unified log)" \
-  log show "${LOG_TIME_ARGS[@]}" --style syslog \
-  --predicate 'process == "thermald" OR eventMessage CONTAINS[c] "thermal pressure" OR eventMessage CONTAINS[c] "CPU throttl"'
+if (( RUN_LOG_SHOW )); then
+  run "Memory pressure events (unified log)" \
+    log show "${LOG_TIME_ARGS[@]}" --style syslog \
+    --predicate 'eventMessage CONTAINS[c] "memory pressure" OR eventMessage CONTAINS[c] "compressor" OR eventMessage CONTAINS[c] "jetsam" OR eventMessage CONTAINS[c] "swap"'
+
+  run "CPU throttle / thermal events (unified log)" \
+    log show "${LOG_TIME_ARGS[@]}" --style syslog \
+    --predicate 'process == "thermald" OR eventMessage CONTAINS[c] "thermal pressure" OR eventMessage CONTAINS[c] "CPU throttl"'
+else
+  skip_check "Memory pressure events (unified log)"
+  skip_check "CPU throttle / thermal events (unified log)"
+fi
 
 run "Thermal state (pmset)" \
   pmset -g thermlog
 
 collect_jobs
 
+print_skipped_checks >> "$REPORT"
+
 # Machine-readable findings for agent consumers, parsed from the report.
 FINDINGS=$(
   section "Machine-readable findings"
+
+  if ((${#SKIPPED_CHECKS[@]} > 0)); then
+    finding INFO memory "${#SKIPPED_CHECKS[@]} expensive unified-log check(s) skipped — no trigger; re-run with deep=true to force"
+  fi
 
   mem_free_pct=$(grep -oE 'free percentage: +[0-9]+%' "$REPORT" | grep -oE '[0-9]+' | head -1 || true)
   if [[ -n "$mem_free_pct" ]]; then
