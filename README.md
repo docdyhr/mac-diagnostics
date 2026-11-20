@@ -111,7 +111,7 @@ only for detail.
 | `investigate_network` | Connectivity, DNS, routing | no |
 | `investigate_crashes` | App crashes, panics, OOM kills | no |
 | `investigate_battery` | Battery health, cycle count | no |
-| `investigate_startup_items` | Launch agents and daemons | no |
+| `investigate_startup_items` | Launch agents and daemons, with code-signing assessment | no |
 | `security_audit` | FileVault, SIP, firewall, sharing, persistence spot-check | no |
 | `list_mcp_servers` | Audit MCP configs across AI clients | no |
 | `inspect_node_packages` | Node/Bun ecosystem audit and update report | no |

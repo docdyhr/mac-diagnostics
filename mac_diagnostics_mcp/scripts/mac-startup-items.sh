@@ -3,9 +3,12 @@ set -euo pipefail
 
 # shellcheck source=mac_diagnostics_mcp/scripts/lib-findings.sh
 source "$(dirname "$0")/lib-findings.sh"
+# The optional assessment here is forced by --assess, not --deep.
+SKIP_FORCE_HINT="--assess"
 
 STDOUT_MODE=0
 OUTDIR=""
+ASSESS=0
 
 usage() {
   cat <<EOF
@@ -19,6 +22,7 @@ Usage:
 Options:
   --out PATH     Output folder (default: timestamped on Desktop)
   --stdout       Print report to stdout when done (used by MCP server)
+  --assess       Also code-signing spot-check third-party persistence items
   -h, --help     Show help
 EOF
 }
@@ -27,6 +31,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --out) OUTDIR="$2"; shift 2 ;;
     --stdout) STDOUT_MODE=1; shift ;;
+    --assess) ASSESS=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown option: $1"; usage; exit 1 ;;
   esac
@@ -71,6 +76,7 @@ run() {
   local timeout_secs=20
   case "$*" in
     *"log show"*|*"pmset -g log"*) timeout_secs=35 ;;
+    *lib-assess*) timeout_secs=60 ;;
   esac
 
   local outfile="$JOBS_DIR/${#JOB_FILES[@]}.txt"
@@ -131,11 +137,27 @@ run "Startup system profiler" \
 run "Processes often responsible for keeping Macs awake" \
   bash -c "ps aux | grep -Ei 'docker|ollama|lm studio|lms|chrome|brave|firefox|zed|code|backup|rsync|tailscale|parallels|vmware|utm|zoom|teams|spotify|node|python|mcp' | grep -v grep || echo 'None found'"
 
+# Optional assessment: code-signing spot-check of third-party persistence
+# items (shared lib-assess.sh, same logic as mac-security.sh). The MCP tool
+# passes --assess by default; plain CLI runs skip it and say so.
+if (( ASSESS )); then
+  run "Persistence items: code-signing spot-check" \
+    bash "$(dirname "$0")/lib-assess.sh"
+else
+  skip_check "Persistence items: code-signing spot-check"
+fi
+
 collect_jobs
+
+print_skipped_checks >> "$REPORT"
 
 # Machine-readable findings for agent consumers.
 FINDINGS=$(
   section "Machine-readable findings"
+
+  if (( ! ASSESS )); then
+    finding INFO startup "persistence code-signing spot-check skipped — re-run with assess=true to include it"
+  fi
 
   third_party=$(launchctl list 2>/dev/null | grep -viE 'com\.apple|^PID|^-' | grep -c . || true)
   finding INFO startup "${third_party} non-Apple launch services currently loaded"
@@ -146,6 +168,28 @@ FINDINGS=$(
 
   if (( sys_daemons > 10 )); then
     finding WARN startup "${sys_daemons} system LaunchDaemons is a lot — review what needs root at boot"
+  fi
+
+  # Assessment results (only present when --assess ran).
+  unsigned=$(grep -c '|UNSIGNED$' "$REPORT" || true)
+  temp_path=$(grep -c '|TEMP-PATH$' "$REPORT" || true)
+  if (( unsigned > 0 )); then
+    while IFS= read -r line; do
+      name=$(echo "$line" | cut -d'|' -f2)
+      prog=$(echo "$line" | cut -d'|' -f3)
+      finding WARN startup "unsigned binary in persistence item $name: $prog"
+    done < <(grep '|UNSIGNED$' "$REPORT" | head -5)
+    (( unsigned > 5 )) && finding WARN startup "...and $((unsigned - 5)) more unsigned persistence item(s) — see report"
+  fi
+  if (( temp_path > 0 )); then
+    while IFS= read -r line; do
+      name=$(echo "$line" | cut -d'|' -f2)
+      prog=$(echo "$line" | cut -d'|' -f3)
+      finding WARN startup "persistence item $name runs from a temp path: $prog"
+    done < <(grep '|TEMP-PATH$' "$REPORT" | head -5)
+  fi
+  if (( ASSESS && unsigned == 0 && temp_path == 0 )); then
+    finding INFO startup "all checked third-party persistence items are signed and in sane locations"
   fi
 )
 printf '%s

@@ -135,12 +135,17 @@ def investigate_battery() -> dict:
 
 
 @mcp.tool(annotations=READ_ONLY)
-def investigate_startup_items() -> dict:
+def investigate_startup_items(assess: bool = True) -> dict:
     """List all launch agents, launch daemons, and login items.
     Identifies third-party services loaded at startup that may affect performance or
     privacy.
+
+    Args:
+        assess: Also spot-check third-party persistence items for unsigned
+            binaries and temp-path programs (default: True). Set False for a
+            faster, inventory-only listing.
     """
-    return run_diagnostic_structured("mac-startup-items.sh")
+    return run_diagnostic_structured("mac-startup-items.sh", assess=assess)
 
 
 @mcp.tool(annotations=READ_ONLY)

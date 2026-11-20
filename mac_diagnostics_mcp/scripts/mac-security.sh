@@ -83,7 +83,7 @@ run() {
 
   local timeout_secs=20
   case "$*" in
-    *codesign*) timeout_secs=60 ;;
+    *lib-assess*) timeout_secs=60 ;;
   esac
 
   local outfile="$JOBS_DIR/${#JOB_FILES[@]}.txt"
@@ -157,60 +157,10 @@ run "Account hygiene" \
     echo "ADMINS: $admins"
   '
 
-# Spot-check third-party persistence items: is the binary present, signed,
-# and not living in a temp-like path? Apple items (com.apple.*) are skipped.
-# Emits normalized lines: ITEM_STATUS|<plist name>|<program>|<status>
-# with status SIGNED / UNSIGNED / MISSING / TEMP-PATH / NO-PROGRAM.
-# shellcheck disable=SC2016
-run "Persistence items: code-signing spot-check (codesign)" \
-  bash -c '
-    shopt -s nullglob
-    seen=""
-    count=0
-    for plist in ~/Library/LaunchAgents/*.plist \
-                 /Library/LaunchAgents/*.plist \
-                 /Library/LaunchDaemons/*.plist; do
-      name=$(basename "$plist")
-      case "$name" in com.apple.*) continue ;; esac
-      prog=$(/usr/libexec/PlistBuddy -c "Print :Program" "$plist" 2>/dev/null \
-        || /usr/libexec/PlistBuddy -c "Print :ProgramArguments:0" "$plist" 2>/dev/null \
-        || echo "")
-      if [[ -z "$prog" ]]; then
-        echo "ITEM_STATUS|$name||NO-PROGRAM"
-        continue
-      fi
-      case " $seen " in *" $prog "*) continue ;; esac
-      seen="$seen $prog"
-      count=$((count + 1))
-      (( count > 40 )) && { echo "ITEM_STATUS|(truncated)||CAPPED-AT-40"; break; }
-      if [[ ! -e "$prog" ]]; then
-        echo "ITEM_STATUS|$name|$prog|MISSING"
-        continue
-      fi
-      case "$prog" in
-        /tmp/*|/private/tmp/*|/var/folders/*|/private/var/folders/*)
-          echo "ITEM_STATUS|$name|$prog|TEMP-PATH"
-          continue
-          ;;
-      esac
-      # Scripts cannot be code-signed; being unsigned is expected for them.
-      case "$prog" in
-        *.sh|*.py|*.pl|*.rb|*.command)
-          echo "ITEM_STATUS|$name|$prog|SCRIPT"
-          continue
-          ;;
-      esac
-      if head -c 2 "$prog" 2>/dev/null | grep -q '^#!'; then
-        echo "ITEM_STATUS|$name|$prog|SCRIPT"
-        continue
-      fi
-      if codesign -v "$prog" 2>/dev/null; then
-        echo "ITEM_STATUS|$name|$prog|SIGNED"
-      else
-        echo "ITEM_STATUS|$name|$prog|UNSIGNED"
-      fi
-    done
-  '
+# Spot-check third-party persistence items via the shared lib (also used by
+# mac-startup-items.sh --assess). Emits normalized ITEM_STATUS|... lines.
+run "Persistence items: code-signing spot-check" \
+  bash "$(dirname "$0")/lib-assess.sh"
 
 collect_jobs
 

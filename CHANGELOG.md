@@ -3,9 +3,17 @@
 All notable changes to this project will be documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.3.0] — 2026-11-20
 
 ### Added
+- **Startup-items assessment** (PRD 0.3.0 item 4). `mac-startup-items.sh`
+  gains `--assess`: a code-signing spot-check of third-party persistence
+  items (unsigned binaries and temp-path programs → WARN; unsigned scripts
+  → INFO). The MCP tool `investigate_startup_items(assess=True)` enables it
+  by default; plain CLI runs skip it with a visible `SKIPPED:` line
+  (`SKIP_FORCE_HINT` in `lib-findings.sh` lets a script name its own
+  override flag). The check lives in the new shared `lib-assess.sh`, also
+  used by `mac-security.sh`.
 - **`security_audit` MCP tool** (`mac-security.sh`; PRD 0.3.0 item 3) — a
   read-only audit of macOS baseline security controls: FileVault (CRIT if
   off), SIP (CRIT if disabled), Gatekeeper, XProtect version, application
