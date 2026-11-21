@@ -16,6 +16,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `triage` gains an update family (`update` / `updates` / `upgrade` /
   `patch`) routing to `check_software_updates` then `security_audit`.
 
+### Changed
+- **`investigate_crashes` crash/hang trend analysis** (PRD item 12) — a
+  cheap file scan now always runs over the `--since` window: per-app
+  crash counts (>=3 in the window → WARN repeat offender), kernel panics
+  (CRIT only inside the window; older on-disk panics demoted to INFO),
+  JetsamEvent memory-pressure kill files as OOM evidence (WARN), and
+  Microstackshots `.diag` hang reports (>=3 per app → WARN). File globs
+  modernized — `.ips` and hang `.diag` count alongside legacy
+  `.crash`/`.panic`, so current macOS systems no longer report "no crash
+  reports on disk" while report files exist. The log-depth gate now also
+  triggers on `.ips`-only systems, and the log-grep OOM finding fires
+  only when no JetsamEvent files were found (no double reporting).
+
 ## [0.4.0] — 2026-11-21
 
 ### Added

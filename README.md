@@ -14,7 +14,7 @@ Python required:
 
 - `mac-sleep-investigate.sh` — investigate sleep blockers, wake reasons, dark wakes, login/logout events, and likely always-awake processes.
 - `mac-startup-items.sh` — inventory launch agents, launch daemons, login items, and common startup services.
-- `mac-crashes.sh` — collect recent app crash reports, system panic listings, crash-related unified log entries, OOM/jetsam events, and watchdog kills.
+- `mac-crashes.sh` — crash and hang trend analysis (per-app repeat offenders, kernel panics, JetsamEvent OOM kills, Microstackshots hang reports across modern .ips/.diag and legacy .crash formats), plus crash-related unified log entries and watchdog kills.
 - `mac-battery.sh` — inspect battery health, cycle count, charging state, thermal state, and recent charging events.
 - `mac-cpu-memory.sh` — inspect CPU usage, memory pressure, swap usage, thermal throttling, and related log events.
 - `mac-disk-health.sh` — inspect free space, disk details, SMART status, storage profiler data, large home directories, and Time Machine state.
@@ -134,7 +134,7 @@ lives in `~/.local/state/mac-diagnostics/`; see
 | `investigate_cpu_memory` | CPU usage, memory pressure | no |
 | `investigate_disk` | SMART status, free space | no |
 | `investigate_network` | Connectivity, DNS, routing | no |
-| `investigate_crashes` | App crashes, panics, OOM kills | no |
+| `investigate_crashes` | App crash/hang trends, panics, OOM kills | no |
 | `investigate_battery` | Battery health, cycle count | no |
 | `investigate_startup_items` | Launch agents and daemons, with code-signing assessment | no |
 | `security_audit` | FileVault, SIP, firewall, sharing, persistence spot-check | no |

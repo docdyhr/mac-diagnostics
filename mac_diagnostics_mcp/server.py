@@ -152,11 +152,15 @@ def investigate_crashes(
     since: str = "24h", deep: bool = False, compare_last: bool = False
 ) -> dict:
     """Collect recent app crash logs, system panics, OOM kills, and watchdog
-    terminations.
+    terminations, plus crash/hang trend analysis over the since window.
 
-    The expensive unified-log checks run only when crash/panic reports exist
-    on disk or deep=True; skipped checks are listed as SKIPPED lines in the
-    report.
+    A cheap file scan always runs: per-app crash counts (an app crashing
+    >=3 times in the window is a WARN repeat offender), kernel panics
+    (CRIT only inside the window), JetsamEvent memory-pressure kill files
+    as OOM evidence, and Microstackshots hang reports. Modern .ips/.diag
+    formats count alongside legacy .crash/.panic. The expensive unified-log
+    checks run only when crash/panic reports exist on disk or deep=True;
+    skipped checks are listed as SKIPPED lines in the report.
 
     Args:
         since: How far back to look — e.g. "24h", "48h", "2026-05-21 10:00"
