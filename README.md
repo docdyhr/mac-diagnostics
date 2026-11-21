@@ -2,9 +2,10 @@
 
 ![CI](https://github.com/docdyhr/mac-diagnostics/actions/workflows/ci.yml/badge.svg)
 
-Small macOS diagnostic shell scripts for collecting sleep/wake, startup item,
-crash, and battery reports — plus an MCP server that exposes them to AI
-agents (Claude Desktop, Claude Code, Cursor, VS Code, and others).
+Small macOS diagnostic shell scripts — sleep/wake, crashes, battery, disk,
+network, security, backups, storage, and Wi-Fi — plus an MCP server that
+exposes them to AI agents (Claude Desktop, Claude Code, Cursor, VS Code, and
+others).
 
 ## Scripts
 
@@ -19,6 +20,10 @@ Python required:
 - `mac-disk-health.sh` — inspect free space, disk details, SMART status, storage profiler data, large home directories, and Time Machine state.
 - `mac-network.sh` — inspect network services, interfaces, routes, DNS, connectivity, Wi-Fi state, established connections, listening ports, and HTTP latency.
 - `mac-quick-health.sh` — fast overview across CPU, memory, disk, network, sleep blockers, battery, crashes, startup items, and thermal state.
+- `mac-security.sh` — baseline security audit: FileVault, SIP, Gatekeeper, XProtect, application firewall, sharing services via listening ports, account hygiene, and a code-signing spot-check of third-party persistence items.
+- `mac-backup.sh` — Time Machine health: destination configured, last-backup age, running state, local snapshot usage.
+- `mac-storage.sh` — storage breakdown: overall usage, purgeable space, and the size of the usual heavyweight directories (Xcode DerivedData, simulators, Docker, caches, iOS backups, Downloads).
+- `mac-wifi.sh` — Wi-Fi link quality: power, association, RSSI, noise, SNR, channel, and transmit rate.
 
 **Developer environment tooling:**
 
@@ -33,12 +38,24 @@ findings:
 
 ```
 FINDING:WARN:disk: boot volume / is 92% full
-FINDING:CRIT:network: no outbound connectivity (ping 1.1.1.1 failed)
+FINDING:CRIT:network: no outbound connectivity (ping 1.1.1.1 failed) [suggest: investigate_network]
 ```
 
 Severity is `INFO` / `WARN` / `CRIT`. The MCP server lifts these into
 structured tool output, so an agent can react to them deterministically
-instead of parsing the prose report.
+instead of parsing the prose report. A finding may end with an
+**escalation hint** — `[suggest: tool(args)]` — which the server exposes as
+a structured `suggestion` field naming the recommended follow-up tool.
+
+### Conditional-depth checks
+
+The expensive unified-log (`log show`) checks in `mac-sleep-investigate.sh`,
+`mac-crashes.sh`, and `mac-cpu-memory.sh` run only when a cheap trigger
+fires (active sleep blocker, crash reports on disk, memory pressure,
+throttling) or `--deep` is passed. Skipped checks are listed as
+`SKIPPED: <check> (no trigger; use --deep to force)` in the report — a
+clean machine's crash report takes well under a second. The MCP tools
+expose this as `deep: false` by default.
 
 ## MCP server
 
@@ -183,7 +200,33 @@ With the MCP server configured, ask your agent:
 **Startup items**
 - "List everything that launches at startup."
 
+**Security**
+- "Run a security audit of this Mac."
+- "Are any of my startup items unsigned?"
+
+**Backups**
+- "When did my last Time Machine backup finish?"
+
+**Storage**
+- "My disk is full — what is taking up the space?"
+
+**Wi-Fi**
+- "Is my Wi-Fi signal any good?"
+
+**Symptoms → plan**
+- "My battery drains overnight — what should we check?" *(uses `triage`)*
+
+**Change since last time**
+- "Run the health check and tell me what changed since last week." *(uses `compare_last`)*
+
+**Workflow prompts** — the server also ships guided multi-tool workflows:
+`diagnose_slow_mac`, `investigate_sleep_issues`, `weekly_maintenance`, and
+`security_review`.
+
 **MCP server audit**
+- "Audit my MCP server configuration across all AI clients."
+
+**Node / Bun packages**
 - "Audit my MCP server configuration across all AI clients."
 
 **Node / Bun packages**
@@ -204,6 +247,10 @@ Run a script directly:
 ./mac_diagnostics_mcp/scripts/mac-cpu-memory.sh --since 2h
 ./mac_diagnostics_mcp/scripts/mac-disk-health.sh
 ./mac_diagnostics_mcp/scripts/mac-network.sh
+./mac_diagnostics_mcp/scripts/mac-security.sh
+./mac_diagnostics_mcp/scripts/mac-backup.sh
+./mac_diagnostics_mcp/scripts/mac-storage.sh
+./mac_diagnostics_mcp/scripts/mac-wifi.sh
 
 # Developer environment tools
 ./mac_diagnostics_mcp/scripts/mac-mcp-servers.sh --stdout
