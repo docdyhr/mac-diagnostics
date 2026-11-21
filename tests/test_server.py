@@ -165,6 +165,15 @@ class TestReadmeToolTable:
         missing = registered - rows
         assert not missing, f"tools missing from README tool table: {missing}"
 
+    def test_every_prompt_mentioned_in_readme(self):
+        async def body(client):
+            return {p.name for p in await client.list_prompts()}
+
+        registered = run(body)
+        readme = (Path(__file__).parent.parent / "README.md").read_text()
+        missing = {p for p in registered if f"`{p}`" not in readme}
+        assert not missing, f"workflow prompts missing from README: {missing}"
+
 
 class TestSuggestionHints:
     """Every --suggest hint in the scripts must name a registered tool.
