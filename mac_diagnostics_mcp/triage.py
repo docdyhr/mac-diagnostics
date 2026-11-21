@@ -122,12 +122,23 @@ _ROUTES = [
             ("security_audit", {}, "unsigned or temp-path persistence items"),
         ],
     ),
+    (
+        ("update", "updates", "upgrade", "patch"),
+        [
+            (
+                "check_software_updates",
+                {},
+                "pending updates, auto-update settings, XProtect age",
+            ),
+            ("security_audit", {}, "pending security updates weaken the baseline"),
+        ],
+    ),
 ]
 
 _FALLBACK_NOTE = (
     "No symptom keyword matched. Start with quick_health_check and follow its "
     "findings. Known symptom families: slow, battery, sleep, crash, disk, "
-    "network, security, startup."
+    "network, security, startup, update."
 )
 
 

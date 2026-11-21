@@ -25,6 +25,7 @@ READ_ONLY_TOOLS = {
     "backup_audit",
     "storage_breakdown",
     "wifi_quality",
+    "check_software_updates",
 }
 
 

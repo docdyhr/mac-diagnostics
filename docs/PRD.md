@@ -113,7 +113,7 @@ independently shippable; later items build on earlier ones).
 
 | # | Feature | Notes |
 |---|---------|-------|
-| 10 | Software update status (macOS, XProtect defs) | Cheap; fold into 0.4.x if schedule allows |
+| 10 | Software update status (macOS, XProtect defs) | ✅ **shipped 2026-11-21** (Unreleased) — `check_software_updates` |
 | 11 | Thermal & fan state | `powermetrics` needs sudo on some Macs — research first |
 | 12 | Crash trend analysis | Extend `investigate_crashes`, not a new tool |
 | 13 | Expanded prompt library (security review, pre-travel check) | Cheap; do opportunistically with each release |

@@ -24,6 +24,7 @@ Python required:
 - `mac-backup.sh` — Time Machine health: destination configured, last-backup age, running state, local snapshot usage.
 - `mac-storage.sh` — storage breakdown: overall usage, purgeable space, and the size of the usual heavyweight directories (Xcode DerivedData, simulators, Docker, caches, iOS backups, Downloads).
 - `mac-wifi.sh` — Wi-Fi link quality: power, association, RSSI, noise, SNR, channel, and transmit rate.
+- `mac-software-update.sh` — software-update status: pending macOS updates, automatic-update settings, XProtect definition age, and last successful update check.
 
 **Developer environment tooling:**
 
@@ -114,7 +115,7 @@ venv instead:
 
 ### Tools
 
-The server exposes 16 tools. Each returns a structured result:
+The server exposes 17 tools. Each returns a structured result:
 `status` (`ok` / `info` / `warn` / `crit`), a machine-readable `findings`
 list, and the full prose `report`. Check `findings` first; read the report
 only for detail.
@@ -140,6 +141,7 @@ lives in `~/.local/state/mac-diagnostics/`; see
 | `backup_audit` | Time Machine destination, last-backup age, snapshots | no |
 | `storage_breakdown` | What is consuming the boot volume | no |
 | `wifi_quality` | Wi-Fi RSSI, noise, SNR, channel, Tx rate | no |
+| `check_software_updates` | Pending macOS updates, auto-update settings, XProtect age | no |
 | `list_mcp_servers` | Audit MCP configs across AI clients | no |
 | `inspect_node_packages` | Node/Bun ecosystem audit and update report | no |
 | `update_node_packages` | Apply npm/bun updates (dry-run by default) | **only with `apply=true`** |
@@ -213,6 +215,9 @@ With the MCP server configured, ask your agent:
 **Wi-Fi**
 - "Is my Wi-Fi signal any good?"
 
+**Software updates**
+- "Are my macOS updates up to date?"
+
 **Symptoms → plan**
 - "My battery drains overnight — what should we check?" *(uses `triage`)*
 
@@ -251,6 +256,7 @@ Run a script directly:
 ./mac_diagnostics_mcp/scripts/mac-backup.sh
 ./mac_diagnostics_mcp/scripts/mac-storage.sh
 ./mac_diagnostics_mcp/scripts/mac-wifi.sh
+./mac_diagnostics_mcp/scripts/mac-software-update.sh
 
 # Developer environment tools
 ./mac_diagnostics_mcp/scripts/mac-mcp-servers.sh --stdout

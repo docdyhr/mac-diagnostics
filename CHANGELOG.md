@@ -3,6 +3,19 @@
 All notable changes to this project will be documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+- **`check_software_updates` MCP tool** (`mac-software-update.sh`; PRD item
+  10) — software-update status: `softwareupdate -l` pending-update list
+  (60s budget; security/Safari-labeled pending updates → CRIT, others WARN),
+  automatic-update preference reads (checking disabled or critical-update
+  installation disabled → WARN), XProtect definition age (WARN >14 days),
+  and last successful update-check age (WARN >7 days). Never installs
+  anything.
+- `triage` gains an update family (`update` / `updates` / `upgrade` /
+  `patch`) routing to `check_software_updates` then `security_audit`.
+
 ## [0.4.0] — 2026-11-21
 
 ### Added

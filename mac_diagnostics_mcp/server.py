@@ -252,6 +252,23 @@ def wifi_quality(compare_last: bool = False) -> dict:
 
 
 @mcp.tool(annotations=READ_ONLY)
+def check_software_updates(compare_last: bool = False) -> dict:
+    """Check macOS software-update status: pending updates and auto-update settings.
+
+    Runs softwareupdate -l (can take up to a minute — it contacts Apple's
+    servers) plus instant reads of automatic-update preferences and XProtect
+    definition age. Pending updates with Security/Safari in the label are
+    CRIT, other pending updates WARN. Also warns when automatic checking or
+    critical-update installation is disabled, or XProtect is >14 days old.
+    Never installs anything. Set compare_last=True to diff findings against
+    the previous run with the same parameters.
+    """
+    return run_diagnostic_structured(
+        "mac-software-update.sh", compare_last=compare_last
+    )
+
+
+@mcp.tool(annotations=READ_ONLY)
 def list_mcp_servers(compare_last: bool = False) -> dict:
     """Audit MCP server configs across AI clients.
 
