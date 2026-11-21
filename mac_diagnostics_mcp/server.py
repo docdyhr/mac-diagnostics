@@ -421,6 +421,32 @@ def security_review() -> str:
     )
 
 
+@mcp.prompt()
+def pre_travel_check() -> str:
+    """Guided workflow: is this Mac ready to leave the house?"""
+    return (
+        "The user is about to travel with this Mac. Work through this "
+        "sequence:\n"
+        "1. Call backup_audit — a fresh Time Machine backup is the safety "
+        "net if the machine is lost, stolen, or damaged on the road. A "
+        "missing or stale backup is the single most important pre-travel "
+        "finding.\n"
+        "2. Call security_audit — travel raises theft exposure: FileVault "
+        "must be on, automatic login off, guest account off, firewall on "
+        "for untrusted networks.\n"
+        "3. Call check_software_updates — pending security/Safari updates "
+        "(CRIT) should be installed BEFORE connecting to hotel/cafe "
+        "networks, not after.\n"
+        "4. Call investigate_battery — health and cycle count decide what "
+        "to pack (charger, power bank).\n"
+        "5. Call storage_breakdown if free space is tight — offline files "
+        "and travel photos need headroom.\n"
+        "6. Summarize as a go / fix-before-you-go list: one line per area, "
+        "blockers first, every line citing the finding behind it. Do not "
+        "speculate beyond the data."
+    )
+
+
 def main() -> None:
     """Console-script entry point (mac-diagnostics-mcp)."""
     mcp.run()

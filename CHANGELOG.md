@@ -15,6 +15,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   anything.
 - `triage` gains an update family (`update` / `updates` / `upgrade` /
   `patch`) routing to `check_software_updates` then `security_audit`.
+- **`pre_travel_check` workflow prompt** (PRD item 13) — guided
+  pre-travel sequence: backup freshness first (the safety net if the
+  machine is lost or stolen), then theft exposure via `security_audit`
+  (FileVault, autologin, guest account, firewall), pending security
+  updates before untrusted networks, battery health, and storage
+  headroom — summarized as a go / fix-before-you-go list.
 
 ### Changed
 - **`investigate_crashes` crash/hang trend analysis** (PRD item 12) — a

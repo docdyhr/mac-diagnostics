@@ -87,6 +87,8 @@ def test_prompts_registered():
         "diagnose_slow_mac",
         "investigate_sleep_issues",
         "weekly_maintenance",
+        "security_review",
+        "pre_travel_check",
     } <= run(body)
 
 

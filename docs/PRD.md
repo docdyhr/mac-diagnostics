@@ -116,7 +116,7 @@ independently shippable; later items build on earlier ones).
 | 10 | Software update status (macOS, XProtect defs) | ✅ **shipped 2026-11-21** (Unreleased) — `check_software_updates` |
 | 11 | Thermal & fan state | `powermetrics` needs sudo on some Macs — research first |
 | 12 | Crash trend analysis | ✅ **shipped 2026-11-21** (Unreleased) — extended `investigate_crashes` |
-| 13 | Expanded prompt library (security review, pre-travel check) | Cheap; do opportunistically with each release |
+| 13 | Expanded prompt library (security review, pre-travel check) | ✅ **shipped 2026-11-21** (Unreleased) — `security_review` shipped in 0.4.0; `pre_travel_check` closes the item |
 | 14 | Peripheral/USB health | Noisy output varies by machine; needs curation design |
 | 15 | Log-volume analysis | Conflicts with bounded-execution principle; needs sampling design |
 

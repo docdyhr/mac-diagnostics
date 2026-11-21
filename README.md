@@ -225,8 +225,8 @@ With the MCP server configured, ask your agent:
 - "Run the health check and tell me what changed since last week." *(uses `compare_last`)*
 
 **Workflow prompts** — the server also ships guided multi-tool workflows:
-`diagnose_slow_mac`, `investigate_sleep_issues`, `weekly_maintenance`, and
-`security_review`.
+`diagnose_slow_mac`, `investigate_sleep_issues`, `weekly_maintenance`,
+`security_review`, and `pre_travel_check`.
 
 **MCP server audit**
 - "Audit my MCP server configuration across all AI clients."
