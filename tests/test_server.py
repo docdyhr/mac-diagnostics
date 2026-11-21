@@ -2,6 +2,7 @@
 
 import asyncio
 import re
+from pathlib import Path
 
 from fastmcp import Client
 
@@ -145,6 +146,24 @@ class TestTriage:
                 assert tool in registered, (
                     f"triage routes to unregistered tool {tool!r}"
                 )
+
+
+class TestReadmeToolTable:
+    """Every registered tool must appear in the README's tool table.
+
+    The README drifted behind the tool list twice (0.3.0, 0.4.0); this makes
+    the drift a CI failure instead of a manual catch.
+    """
+
+    def test_every_tool_has_a_readme_row(self):
+        async def body(client):
+            return {t.name for t in await client.list_tools()}
+
+        registered = run(body)
+        readme = (Path(__file__).parent.parent / "README.md").read_text()
+        rows = set(re.findall(r"^\| `([a-z_]+)` \|", readme, re.MULTILINE))
+        missing = registered - rows
+        assert not missing, f"tools missing from README tool table: {missing}"
 
 
 class TestSuggestionHints:
