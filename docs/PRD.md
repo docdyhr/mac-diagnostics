@@ -103,8 +103,8 @@ independently shippable; later items build on earlier ones).
 
 | # | Feature | Value | Effort |
 |---|---------|-------|--------|
-| 5 | Baselines & diffs (`--compare-last`, per-run findings state) ✅ **shipped 2026-11-20** (Unreleased) — [design note](baselines-design.md) | Only feature that adds true judgment; makes `weekly_maintenance` worthwhile | L |
-| 6 | `triage(symptom)` tool → ordered tool plan ✅ **shipped 2026-11-20** (Unreleased) | Centralizes symptom→checks routing knowledge | M |
+| 5 | Baselines & diffs (`--compare-last`, per-run findings state) ✅ **shipped 2026-11-20** (0.4.0) — [design note](baselines-design.md) | Only feature that adds true judgment; makes `weekly_maintenance` worthwhile | L |
+| 6 | `triage(symptom)` tool → ordered tool plan ✅ **shipped 2026-11-20** (0.4.0) | Centralizes symptom→checks routing knowledge | M |
 | 7 | Time Machine / backup health ✅ **shipped 2026-11-21** (0.4.0) | Highest-frequency silent-failure domain | M |
 | 8 | Storage breakdown ("disk full of what") ✅ **shipped 2026-11-21** (0.4.0) | Natural follow-up to disk findings via escalation hints | M |
 | 9 | Wi-Fi quality (RSSI, noise, channel, PHY rate) ✅ **shipped 2026-11-21** (0.4.0) | Complements network connectivity checks | M |
@@ -113,10 +113,10 @@ independently shippable; later items build on earlier ones).
 
 | # | Feature | Notes |
 |---|---------|-------|
-| 10 | Software update status (macOS, XProtect defs) | ✅ **shipped 2026-11-21** (Unreleased) — `check_software_updates` |
-| 11 | Thermal & fan state | `powermetrics` needs sudo on some Macs — research first |
-| 12 | Crash trend analysis | ✅ **shipped 2026-11-21** (Unreleased) — extended `investigate_crashes` |
-| 13 | Expanded prompt library (security review, pre-travel check) | ✅ **shipped 2026-11-21** (Unreleased) — `security_review` shipped in 0.4.0; `pre_travel_check` closes the item |
+| 10 | Software update status (macOS, XProtect defs) | ✅ **shipped 2026-11-21** (0.5.0) — `check_software_updates` |
+| 11 | Thermal & fan state | Researched 2026-11-21: `powermetrics` needs root on **all** Macs and the `smc` sampler is gone on Apple Silicon — die temps and fan RPM are unreachable without root/private APIs. No-sudo design ready (thermal pressure via `pmset`/thermald log, battery-pack temp, charge-throttling flags, kernel_task proxy); parked, revisit on demand |
+| 12 | Crash trend analysis | ✅ **shipped 2026-11-21** (0.5.0) — extended `investigate_crashes` |
+| 13 | Expanded prompt library (security review, pre-travel check) | ✅ **shipped 2026-11-21** (0.5.0) — `security_review` shipped in 0.4.0; `pre_travel_check` closes the item |
 | 14 | Peripheral/USB health | Noisy output varies by machine; needs curation design |
 | 15 | Log-volume analysis | Conflicts with bounded-execution principle; needs sampling design |
 
@@ -206,6 +206,10 @@ full security audit.
 - **0.4.0** — P1 items 5–9. Item 5 (baselines) needs a state-format design
   note before implementation (where state lives, retention, schema
   versioning); write it as part of the 0.3.0 retrospective.
+- **0.5.0** — Backlog items 10, 12, 13: software-update status
+  (`check_software_updates`), crash/hang trend analysis (extended
+  `investigate_crashes`), and the `pre_travel_check` prompt. Item 11
+  (thermal) researched and parked — see its backlog row.
 - Backlog items are promoted only after the previous release ships and the
   changelog is reviewed against §3's gap list.
 
