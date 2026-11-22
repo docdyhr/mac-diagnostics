@@ -26,6 +26,19 @@ CI (`.github/workflows/ci.yml`) runs lint + shellcheck on ubuntu, and pytest
 plus a live script smoke test on macOS. Pre-commit hooks are configured in
 `.pre-commit-config.yaml`.
 
+## Releasing
+
+1. Bump `version` in `pyproject.toml`, rename CHANGELOG `[Unreleased]` to
+   the new version + date, update `docs/PRD.md` rows, then release-branch →
+   commit → ff-merge to `main`.
+2. `git tag -a vX.Y.Z -m "..."` and push `main` + tag.
+3. `gh release create vX.Y.Z --notes ...` — publishing the release fires
+   `.github/workflows/publish.yml`, which builds and uploads to PyPI via
+   OIDC **trusted publishing** (no API tokens; the pending publisher is
+   registered for `docdyhr/mac-diagnostics` + `publish.yml`, project name
+   `mac-diagnostics-mcp`, no environment). `gh workflow run publish.yml`
+   re-runs the same upload manually.
+
 ## Architecture
 
 Two layers, deliberately thin:

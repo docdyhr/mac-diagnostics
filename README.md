@@ -1,83 +1,20 @@
 # mac-diagnostics
 
 ![CI](https://github.com/docdyhr/mac-diagnostics/actions/workflows/ci.yml/badge.svg)
+[![PyPI](https://img.shields.io/pypi/v/mac-diagnostics-mcp)](https://pypi.org/project/mac-diagnostics-mcp/)
 
-Small macOS diagnostic shell scripts — sleep/wake, crashes, battery, disk,
-network, security, backups, storage, and Wi-Fi — plus an MCP server that
-exposes them to AI agents (Claude Desktop, Claude Code, Cursor, VS Code, and
-others).
+macOS diagnostic shell scripts — sleep/wake, crashes, battery, disk,
+network, security, backups, storage, Wi-Fi — plus an MCP server that
+exposes them to AI agents (Claude Desktop, Claude Code, Cursor, VS Code).
 
-## Scripts
-
-All scripts live in `mac_diagnostics_mcp/scripts/` and run standalone — no
-Python required:
-
-- `mac-sleep-investigate.sh` — investigate sleep blockers, wake reasons, dark wakes, login/logout events, and likely always-awake processes.
-- `mac-startup-items.sh` — inventory launch agents, launch daemons, login items, and common startup services.
-- `mac-crashes.sh` — crash and hang trend analysis (per-app repeat offenders, kernel panics, JetsamEvent OOM kills, Microstackshots hang reports across modern .ips/.diag and legacy .crash formats), plus crash-related unified log entries and watchdog kills.
-- `mac-battery.sh` — inspect battery health, cycle count, charging state, thermal state, and recent charging events.
-- `mac-cpu-memory.sh` — inspect CPU usage, memory pressure, swap usage, thermal throttling, and related log events.
-- `mac-disk-health.sh` — inspect free space, disk details, SMART status, storage profiler data, large home directories, and Time Machine state.
-- `mac-network.sh` — inspect network services, interfaces, routes, DNS, connectivity, Wi-Fi state, established connections, listening ports, and HTTP latency.
-- `mac-quick-health.sh` — fast overview across CPU, memory, disk, network, sleep blockers, battery, crashes, startup items, and thermal state.
-- `mac-security.sh` — baseline security audit: FileVault, SIP, Gatekeeper, XProtect, application firewall, sharing services via listening ports, account hygiene, and a code-signing spot-check of third-party persistence items.
-- `mac-backup.sh` — Time Machine health: destination configured, last-backup age, running state, local snapshot usage.
-- `mac-storage.sh` — storage breakdown: overall usage, purgeable space, and the size of the usual heavyweight directories (Xcode DerivedData, simulators, Docker, caches, iOS backups, Downloads).
-- `mac-wifi.sh` — Wi-Fi link quality: power, association, RSSI, noise, SNR, channel, and transmit rate.
-- `mac-software-update.sh` — software-update status: pending macOS updates, automatic-update settings, XProtect definition age, and last successful update check.
-
-**Developer environment tooling:**
-
-- `mac-mcp-servers.sh` — audit MCP server configs across AI clients: deep audit of Claude Desktop (type classification, path health checks, env var key names with values redacted) plus detection of Claude Code, Cursor, VS Code, and Windsurf configs.
-- `mac-node-packages.sh` — audit Node.js and Bun ecosystem: detect all Node installations, list npm global packages per prefix, show Bun tools in `~/.bun/bin`, and report available updates.
-- `mac-node-update.sh` — show or apply updates for global npm and Bun packages; with `--include-mcp-venvs` also audits/upgrades pip packages in Python venv MCP servers.
-
-### Machine-readable findings
-
-Every report ends with a `Machine-readable findings` section of one-line
-findings:
-
-```
-FINDING:WARN:disk: boot volume / is 92% full
-FINDING:CRIT:network: no outbound connectivity (ping 1.1.1.1 failed) [suggest: investigate_network]
-```
-
-Severity is `INFO` / `WARN` / `CRIT`. The MCP server lifts these into
-structured tool output, so an agent can react to them deterministically
-instead of parsing the prose report. A finding may end with an
-**escalation hint** — `[suggest: tool(args)]` — which the server exposes as
-a structured `suggestion` field naming the recommended follow-up tool.
-
-### Conditional-depth checks
-
-The expensive unified-log (`log show`) checks in `mac-sleep-investigate.sh`,
-`mac-crashes.sh`, and `mac-cpu-memory.sh` run only when a cheap trigger
-fires (active sleep blocker, crash reports on disk, memory pressure,
-throttling) or `--deep` is passed. Skipped checks are listed as
-`SKIPPED: <check> (no trigger; use --deep to force)` in the report — a
-clean machine's crash report takes well under a second. The MCP tools
-expose this as `deep: false` by default.
-
-## MCP server
-
-### Install
-
-From a clone (development):
+## Quickstart
 
 ```bash
-python -m pip install -e .
-mac-diagnostics-mcp        # runs the server on stdio
+uvx mac-diagnostics-mcp   # runs the MCP server on stdio, zero install
 ```
 
-Or with zero install, straight from PyPI (once published):
-
-```bash
-uvx mac-diagnostics-mcp
-```
-
-### Configure your client
-
-**Claude Desktop** — `~/Library/Application Support/Claude/claude_desktop_config.json`:
+Point your client at it — Claude Desktop
+(`~/Library/Application Support/Claude/claude_desktop_config.json`):
 
 ```json
 {
@@ -90,40 +27,67 @@ uvx mac-diagnostics-mcp
 }
 ```
 
-**Claude Code** — `~/.claude.json` (same `mcpServers` shape), or:
+- **Claude Code**: `claude mcp add mac-diagnostics -- uvx mac-diagnostics-mcp`
+- **Cursor**: same `mcpServers` JSON in `~/.cursor/mcp.json`
+- **VS Code**: same JSON in `~/Library/Application Support/Code/User/mcp.json`
 
-```bash
-claude mcp add mac-diagnostics -- uvx mac-diagnostics-mcp
+Then ask your agent: *"Run a quick health check on my Mac."*
+
+## Scripts
+
+All scripts live in `mac_diagnostics_mcp/scripts/` and run standalone —
+no Python required:
+
+- `mac-quick-health.sh` — fast overview: CPU, memory, disk, network, sleep blockers, battery, crashes, startup items, thermal state.
+- `mac-sleep-investigate.sh` — sleep blockers, wake reasons, dark wakes, always-awake processes.
+- `mac-cpu-memory.sh` — CPU usage, memory pressure, swap, thermal throttling.
+- `mac-disk-health.sh` — free space, SMART status, large home directories, Time Machine state.
+- `mac-network.sh` — interfaces, routes, DNS, connectivity, listening ports, HTTP latency.
+- `mac-crashes.sh` — crash/hang trends: repeat offenders, panics, OOM kills, hang reports (.ips/.diag and legacy .crash).
+- `mac-battery.sh` — battery health, cycle count, charging state and history.
+- `mac-startup-items.sh` — launch agents/daemons, login items, startup services.
+- `mac-security.sh` — FileVault, SIP, Gatekeeper, XProtect, firewall, sharing services, account hygiene, persistence spot-check.
+- `mac-backup.sh` — Time Machine destination, last-backup age, snapshot usage.
+- `mac-storage.sh` — what fills the disk: purgeable space, heavyweight directories (Xcode, simulators, Docker, caches, iOS backups).
+- `mac-wifi.sh` — Wi-Fi RSSI, noise, SNR, channel, transmit rate.
+- `mac-software-update.sh` — pending macOS updates, auto-update settings, XProtect age.
+
+Developer environment:
+
+- `mac-mcp-servers.sh` — audit MCP server configs across AI clients (types, path health; env values redacted).
+- `mac-node-packages.sh` — Node.js/Bun installations, global packages, available updates.
+- `mac-node-update.sh` — apply npm/Bun updates (`--include-mcp-venvs` for Python MCP venvs).
+
+### Machine-readable findings
+
+Every report ends with one-line findings an agent can parse
+deterministically:
+
+```
+FINDING:WARN:disk: boot volume / is 92% full
+FINDING:CRIT:network: no outbound connectivity (ping 1.1.1.1 failed) [suggest: investigate_network]
 ```
 
-**Cursor** — `~/.cursor/mcp.json` (same `mcpServers` shape as Claude Desktop).
+Severity is `INFO` / `WARN` / `CRIT`. An optional `[suggest: tool(args)]`
+escalation hint names the recommended follow-up tool.
 
-**VS Code** — `~/Library/Application Support/Code/User/mcp.json` (same shape).
+### Conditional-depth checks
 
-For a development checkout, point the client at the console script inside the
-venv instead:
+Expensive `log show` checks run only when a cheap trigger fires (active
+sleep blocker, crash reports on disk, memory pressure) or `--deep` is
+passed. Skips are listed as `SKIPPED: ...` lines — a clean machine's
+crash report takes well under a second.
 
-```json
-{
-  "mcpServers": {
-    "mac-diagnostics": {
-      "command": "/path/to/mac-diagnostics/.venv/bin/mac-diagnostics-mcp"
-    }
-  }
-}
-```
+## Tools
 
-### Tools
+The server exposes 17 tools. Each returns `status`
+(`ok`/`info`/`warn`/`crit`), a machine-readable `findings` list, and the
+full prose `report`. Check findings first; read the report for detail.
 
-The server exposes 17 tools. Each returns a structured result:
-`status` (`ok` / `info` / `warn` / `crit`), a machine-readable `findings`
-list, and the full prose `report`. Check `findings` first; read the report
-only for detail.
-
-Every read-only tool also accepts `compare_last: true`, which diffs the
-findings against the previous run with the same parameters and adds a
-`delta` key (`new` / `resolved` / `changed` / `status_change`). Run history
-lives in `~/.local/state/mac-diagnostics/`; see
+Every read-only tool accepts `compare_last: true` — diffs findings
+against the previous run and adds a `delta` key
+(`new`/`resolved`/`changed`/`status_change`). Run history lives in
+`~/.local/state/mac-diagnostics/`; see
 [docs/baselines-design.md](docs/baselines-design.md).
 
 | Tool | Description | Mutates? |
@@ -152,8 +116,8 @@ auto-approve them safely.
 ### Mutation guard
 
 `update_node_packages(apply=true)` modifies the system (`brew upgrade`,
-`npm update -g`, `pip install --upgrade`). It is refused unless the server
-was started with:
+`npm update -g`, `pip install --upgrade`) and is refused unless the
+server was started with `MAC_DIAG_ALLOW_MUTATIONS=1`:
 
 ```json
 {
@@ -167,15 +131,25 @@ was started with:
 }
 ```
 
-Without it, the tool returns a structured refusal — a prompt-injected or
+Without it the tool returns a structured refusal — a prompt-injected or
 over-eager agent cannot run upgrades.
+
+### Workflow prompts
+
+Guided multi-tool workflows shipped with the server: `diagnose_slow_mac`,
+`investigate_sleep_issues`, `weekly_maintenance`, `security_review`, and
+`pre_travel_check`.
 
 ## Example prompts
 
-With the MCP server configured, ask your agent:
-
 **System overview**
 - "Run a quick health check on my Mac."
+
+**Symptoms → plan**
+- "My battery drains overnight — what should we check?" *(uses `triage`)*
+
+**Change since last time**
+- "Run the health check and tell me what changed since last week." *(uses `compare_last`)*
 
 **Sleep & wake**
 - "Investigate why my Mac isn't sleeping."
@@ -185,12 +159,14 @@ With the MCP server configured, ask your agent:
 - "Diagnose high CPU and memory pressure."
 - "Check CPU and memory from the last 2 hours." *(uses `since` param)*
 
-**Disk**
+**Disk & storage**
 - "Check my disk health and free space."
 - "Show verbose disk info including all partitions." *(uses `verbose` param)*
+- "My disk is full — what is taking up the space?"
 
-**Network**
+**Network & Wi-Fi**
 - "Test my network connectivity and DNS."
+- "Is my Wi-Fi signal any good?"
 
 **Crashes**
 - "Show recent app crashes and panics."
@@ -209,29 +185,10 @@ With the MCP server configured, ask your agent:
 **Backups**
 - "When did my last Time Machine backup finish?"
 
-**Storage**
-- "My disk is full — what is taking up the space?"
-
-**Wi-Fi**
-- "Is my Wi-Fi signal any good?"
-
 **Software updates**
 - "Are my macOS updates up to date?"
 
-**Symptoms → plan**
-- "My battery drains overnight — what should we check?" *(uses `triage`)*
-
-**Change since last time**
-- "Run the health check and tell me what changed since last week." *(uses `compare_last`)*
-
-**Workflow prompts** — the server also ships guided multi-tool workflows:
-`diagnose_slow_mac`, `investigate_sleep_issues`, `weekly_maintenance`,
-`security_review`, and `pre_travel_check`.
-
 **MCP server audit**
-- "Audit my MCP server configuration across all AI clients."
-
-**Node / Bun packages**
 - "Audit my MCP server configuration across all AI clients."
 
 **Node / Bun packages**
@@ -240,8 +197,6 @@ With the MCP server configured, ask your agent:
 - "Apply npm and Bun updates, including Python MCP venvs." *(uses `apply` + `include_mcp_venvs` params; requires the mutation guard)*
 
 ## Usage (standalone scripts)
-
-Run a script directly:
 
 ```bash
 ./mac_diagnostics_mcp/scripts/mac-sleep-investigate.sh --since 24h
@@ -266,27 +221,21 @@ Run a script directly:
 ./mac_diagnostics_mcp/scripts/mac-node-update.sh --stdout --apply --include-mcp-venvs
 ```
 
-By default, each script writes a timestamped report folder on your Desktop.
-With `--stdout` (the mode the MCP server uses), the report goes to a temp dir
-instead — agents calling tools repeatedly will not clutter your Desktop.
+By default each script writes a timestamped report folder on your
+Desktop; with `--stdout` (the mode the MCP server uses) it goes to a temp
+dir instead. Use `--out PATH` to choose explicitly.
 
-Use `--out` to choose a report folder explicitly:
+## Development
 
 ```bash
-./mac_diagnostics_mcp/scripts/mac-sleep-investigate.sh --since 24h --out ~/Desktop/sleep-report
+python -m pip install -e .
+mac-diagnostics-mcp        # runs the server from the checkout
 ```
 
-## Requirements
+For development, point your client at the venv console script:
+`"/path/to/mac-diagnostics/.venv/bin/mac-diagnostics-mcp"`.
 
-- macOS
-- Bash
-- GNU `timeout` available as `timeout` in `PATH` (for example via Homebrew `coreutils`)
-- Standard macOS tools used by the scripts, such as `pmset`, `log`, `launchctl`, `system_profiler`, `ioreg`, and `osascript`
-- Python ≥ 3.11 and `fastmcp` for the MCP server only
-
-Some commands may require additional macOS permissions or may return partial output depending on privacy settings and whether they are run with elevated privileges.
-
-## Development checks
+Checks:
 
 ```bash
 bash -n mac_diagnostics_mcp/scripts/*.sh
@@ -295,6 +244,25 @@ ruff check mac_diagnostics_mcp/ tests/
 pytest
 ```
 
+Releases are tagged (`vX.Y.Z`) and published via GitHub release — the
+`publish.yml` workflow uploads to PyPI automatically (OIDC trusted
+publishing, no tokens).
+
+## Requirements
+
+- macOS and Bash
+- GNU `timeout` in `PATH` (e.g. Homebrew `coreutils`)
+- Standard macOS tools: `pmset`, `log`, `launchctl`, `system_profiler`, `ioreg`, `osascript`
+- Python ≥ 3.11 and `fastmcp` — MCP server only
+
+Some commands return partial output depending on macOS privacy settings.
+
 ## Privacy note
 
-Generated reports can include hostnames, usernames, process names, launch agents, installed services, device/power state, and excerpts from macOS logs. Review report output before sharing it outside your machine.
+Reports can include hostnames, usernames, process names, installed
+services, and log excerpts. Review report output before sharing it
+outside your machine.
+
+## License
+
+MIT
