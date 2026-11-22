@@ -1,0 +1,51 @@
+name: Publish to PyPI
+
+# Trusted publishing (OpenID Connect): no API token is stored anywhere.
+# PyPI exchanges a short-lived GitHub OIDC token for upload rights, matched
+# against the pending publisher registered for this repo + workflow file.
+# Register/maintain it at https://pypi.org/manage/account/publishing/ —
+# workflow name must stay "publish.yml".
+#
+# Fires automatically when a GitHub release is published; workflow_dispatch
+# allows a manual re-run of the same artifacts (e.g. first-time bootstrap).
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Build sdist and wheel
+        run: uv build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    name: Upload to PyPI
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write # required for the OIDC trusted-publishing exchange
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release-v1
