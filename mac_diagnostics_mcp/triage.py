@@ -108,7 +108,7 @@ _ROUTES = [
         ],
     ),
     (
-        ("security", "malware", "virus", "hacked", "suspicious"),
+        ("security", "secure", "malware", "virus", "hacked", "suspicious"),
         [
             ("security_audit", {}, "baseline controls and persistence spot-check"),
             ("investigate_startup_items", {}, "full launch-services picture"),
@@ -123,7 +123,7 @@ _ROUTES = [
         ],
     ),
     (
-        ("update", "updates", "upgrade", "patch"),
+        ("update", "updates", "up to date", "upgrade", "patch"),
         [
             (
                 "check_software_updates",
