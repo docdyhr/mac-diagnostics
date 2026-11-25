@@ -407,8 +407,13 @@ FINDINGS=$(
   done < <(grep '^PORT53_PROC: ' "$REPORT" || true)
 
   sysext_n=$(grep -oE '^SYSEXT_ACTIVE: [0-9]+' "$REPORT" | head -1 | cut -d' ' -f2 || true)
-  [[ -n "$sysext_n" && "$sysext_n" -gt 0 ]] && \
+  # NB: keep this an if/fi, not `[[ ]] && finding` — as the last command of
+  # the $( ) block, a false condition would make the substitution exit 1
+  # and set -e would kill the script (happens on machines with no
+  # third-party extensions, e.g. CI runners).
+  if [[ -n "$sysext_n" && "$sysext_n" -gt 0 ]]; then
     finding INFO security "${sysext_n} active third-party system extension(s) — see SYSEXT lines (e.g. Little Snitch network/endpoint extensions)"
+  fi
 )
 printf '%s
 ' "$FINDINGS" >> "$REPORT"
