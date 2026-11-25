@@ -97,7 +97,8 @@ against the previous run and adds a `delta` key
 | `investigate_sleep` | Sleep blockers, wake reasons | no |
 | `investigate_cpu_memory` | CPU usage, memory pressure | no |
 | `investigate_disk` | SMART status, free space | no |
-| `investigate_network` | Connectivity, DNS, routing | no |
+| `investigate_network` | Connectivity, DNS, routing, DNS-tamper checks | no |
+| `check_network_addons` | Third-party tools (Little Snitch, KnockKnock, …): presence, state, conflicts | no |
 | `investigate_crashes` | App crash/hang trends, panics, OOM kills | no |
 | `investigate_battery` | Battery health, cycle count | no |
 | `investigate_startup_items` | Launch agents and daemons, with code-signing assessment | no |
