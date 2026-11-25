@@ -3,6 +3,34 @@
 All notable changes to this project will be documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+- **`check_network_addons` MCP tool** (`mac-network-addons.sh`) — third-party
+  network/security tool integrations, cleanly separated from the native
+  checks: feature-detected inventory (Little Snitch, LuLu, KnockKnock,
+  Netiquette, TaskExplorer, BlockBlock, ReiKey, OverSight, DNSMonitor,
+  Wireshark, osquery, dnscrypt-proxy, mitmproxy), Little Snitch daemon and
+  version, network-extension state (WARN when installed but not filtering),
+  Endpoint Security (BPF) extension state, root-gated CLI data reported
+  with the manual sudo command (the script never sudo's), dnscrypt-proxy
+  local-resolver probe, and a WARN when multiple DNS-encryption paths are
+  active at once (they silently bypass each other). The KnockKnock
+  persistence scan (~30s, needs Full Disk Access) and osquery snapshot are
+  gated behind `deep=True`; absent tools are skipped explicitly.
+- **`investigate_network` DNS-tamper and interception checks** — native
+  macOS tools only: cross-resolver answer comparison (default resolver vs
+  1.1.1.1, disjoint IP sets → WARN), macOS resolver stack (`dscacheutil`)
+  vs direct `dig` divergence detection, manual vs DHCP vs effective DNS
+  config comparison, `/etc/hosts` non-default entries (WARN on well-known
+  domain overrides), system proxy/PAC detection via `scutil --proxy`,
+  configuration-profile inventory, ARP duplicate-MAC detection and gateway
+  MAC identity (diffable via `compare_last`), process-attributed
+  ESTABLISHED connections via `lsof`, user processes holding port-53
+  sockets, and third-party system-extension inventory. Third-party
+  integrations (Little Snitch, KnockKnock, …) are deliberately kept out
+  of this script and will live in a separate add-ons tool.
+
 ## [0.5.0] — 2026-11-22
 
 ### Added

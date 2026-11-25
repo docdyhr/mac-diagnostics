@@ -26,6 +26,7 @@ READ_ONLY_TOOLS = {
     "storage_breakdown",
     "wifi_quality",
     "check_software_updates",
+    "check_network_addons",
 }
 
 
