@@ -80,7 +80,7 @@ crash report takes well under a second.
 
 ## Tools
 
-The server exposes 17 tools. Each returns `status`
+The server exposes 18 tools. Each returns `status`
 (`ok`/`info`/`warn`/`crit`), a machine-readable `findings` list, and the
 full prose `report`. Check findings first; read the report for detail.
 
