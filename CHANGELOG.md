@@ -3,6 +3,16 @@
 All notable changes to this project will be documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.6.1] — 2026-11-26
+
+### Added
+- **`check_network_addons`: Endpoint Security monitors** — Mac Monitor
+  detection (app version; `macmonitor status` works without sudo; WARN
+  when the app is installed but its Security Extension is not active,
+  i.e. no live ES telemetry) and Apple `eslogger` availability
+  (built into macOS 13+; event-type count; bounded manual capture
+  commands, since streaming requires root).
+
 ## [0.6.0] — 2026-11-26
 
 ### Fixed

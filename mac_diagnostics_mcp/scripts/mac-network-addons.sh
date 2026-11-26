@@ -158,6 +158,7 @@ run "Third-party tool inventory" \
     }
     check_app littlesnitch "/Applications/Little Snitch.app"
     check_app lulu "/Applications/LuLu.app"
+    check_app macmonitor "/Applications/Mac Monitor.app"
     check_app knockknock "/Applications/KnockKnock.app"
     check_app netiquette "/Applications/Netiquette.app"
     check_app taskexplorer "/Applications/TaskExplorer.app"
@@ -210,6 +211,42 @@ run "Little Snitch status" \
     else
       echo "LS_CLI: ok"
       echo "$out" | head -30
+    fi
+  '
+
+# --- Endpoint Security monitors (Mac Monitor / eslogger) -------------------
+# Mac Monitor streams Endpoint Security events (process, file, XPC, ...) via
+# its own system extension; `macmonitor status` is user-readable without
+# sudo (streaming needs root). eslogger is Apple's built-in ES event dumper
+# (/usr/bin/eslogger, macOS 13+); --list-events works unprivileged, capture
+# needs root — like the Little Snitch CLI, we only point at it.
+# shellcheck disable=SC2016
+run "Endpoint Security monitors (Mac Monitor / eslogger)" \
+  bash -c '
+    MMCLI=""
+    if [[ -x /usr/local/bin/macmonitor ]]; then
+      MMCLI=/usr/local/bin/macmonitor
+    elif [[ -x "/Applications/Mac Monitor.app/Contents/MacOS/macmonitor" ]]; then
+      MMCLI="/Applications/Mac Monitor.app/Contents/MacOS/macmonitor"
+    fi
+    if [[ -n "$MMCLI" ]]; then
+      echo "MM_PRESENT: yes"
+      echo "MM_CLI: $MMCLI"
+      st=$("$MMCLI" status 2>/dev/null || true)
+      echo "$st"
+      if echo "$st" | grep "^Security Extension" -A2 | grep -q "Activated.*yes"; then
+        echo "MM_EXT: activated"
+      else
+        echo "MM_EXT: not-activated"
+      fi
+    else
+      echo "MM_PRESENT: no"
+    fi
+    if [[ -x /usr/bin/eslogger ]]; then
+      echo "ESLOGGER: present"
+      echo "ESLOGGER_EVENTS: $(/usr/bin/eslogger --list-events 2>/dev/null | wc -l | tr -d " ")"
+    else
+      echo "ESLOGGER: absent"
     fi
   '
 
@@ -327,6 +364,19 @@ FINDINGS=$(
     finding INFO startup "KnockKnock scan completed — ${items:-?} persistence item(s) enumerated (review report for unsigned entries)"
   fi
 
+  # Endpoint Security monitors.
+  if grep -q '^MM_PRESENT: yes' "$REPORT"; then
+    if grep -q '^MM_EXT: activated' "$REPORT"; then
+      finding INFO security "Mac Monitor Endpoint Security extension active — live ES telemetry (process/file/XPC events) available"
+    else
+      finding WARN security "Mac Monitor is installed but its Security Extension is not active — no ES telemetry (open Mac Monitor and allow the extension, grant Full Disk Access)"
+    fi
+  fi
+  if grep -q '^ESLOGGER: present' "$REPORT"; then
+    ev=$(grep -oE '^ESLOGGER_EVENTS: [0-9]+' "$REPORT" | head -1 | cut -d' ' -f2 || true)
+    finding INFO addons "Apple eslogger available (${ev:-?} ES event types) — capture needs sudo: sudo eslogger exec | head -50 (or bounded: sudo macmonitor stream exec --for 30s)"
+  fi
+
   # dnscrypt-proxy.
   if grep -q '^DNSCRYPT_LOCAL: listening' "$REPORT"; then
     finding INFO dns "dnscrypt-proxy is answering on 127.0.0.1:53"
@@ -373,6 +423,11 @@ Suggested interpretation
 5. Only ONE DNS encryption path should be active at a time (Little Snitch
    DNS Encryption, an encrypted-DNS profile, or dnscrypt-proxy) — they
    intercept the same port-53 traffic and silently bypass each other.
+
+6. Live event telemetry (a different layer from these snapshots):
+     sudo eslogger exec | head -50              # Apple's built-in ES dumper
+     sudo macmonitor stream exec --for 30s      # bounded Mac Monitor capture
+   macmonitor status works without sudo and reports extension/capture state.
 
 EOF
 
