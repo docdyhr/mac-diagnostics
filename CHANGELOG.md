@@ -3,7 +3,13 @@
 All notable changes to this project will be documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.6.0] — 2026-11-26
+
+### Fixed
+- **`investigate_network` packet-loss findings never fired** — the grep
+  window (`-A3`) was too small; the loss line sits ~10 lines below the
+  ping section title, so both the CRIT "no outbound connectivity" and the
+  INFO "connectivity OK" findings could never trigger. Pre-existing bug.
 
 ### Added
 - **`check_network_addons` MCP tool** (`mac-network-addons.sh`) — third-party
