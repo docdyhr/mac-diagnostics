@@ -96,6 +96,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   WARN "unsigned binary". They now get a distinct `UNREADABLE` status with
   an INFO finding advising `sudo codesign -v`, and the all-clear INFO
   finding only fires when nothing is unsigned, temp-pathed or unverifiable.
+- **Python 3.11 compatibility for TypedDict output schemas** — imports the
+  schema `TypedDict` base from `typing_extensions` (now a declared dependency)
+  rather than `typing`, which pydantic rejects on Python < 3.12; the MCP server
+  imports cleanly on the supported 3.11 floor.
 
 ## [0.6.1] — 2026-11-26
 
