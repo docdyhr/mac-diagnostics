@@ -156,16 +156,19 @@ def investigate_network(compare_last: bool = False) -> dict:
 @mcp.tool(annotations=READ_ONLY)
 def check_network_addons(deep: bool = False, compare_last: bool = False) -> dict:
     """Audit third-party network/security tool integrations (Little Snitch,
-    KnockKnock, Netiquette, LuLu, DNSMonitor, osquery, dnscrypt-proxy).
-    Reports presence, versions, running state, Little Snitch network and
-    Endpoint Security (BPF) extension states, and DNS-encryption path
-    conflicts. Everything is read-only and feature-detected — absent tools
-    are skipped explicitly, and root-gated data (Little Snitch CLI export,
-    traffic log) is reported with the manual sudo command instead. The
-    KnockKnock persistence scan (~30s, needs Full Disk Access) and the
-    osquery snapshot only run with deep=True. Use investigate_network for
-    native macOS network checks. Set compare_last=True to diff findings
-    against the previous run with the same parameters."""
+    KnockKnock, Netiquette, LuLu, DNSMonitor, Mac Monitor, eslogger,
+    osquery, dnscrypt-proxy). Reports presence, versions, running state,
+    Little Snitch network and Endpoint Security (BPF) extension states,
+    Mac Monitor Security Extension state (live ES telemetry), Apple
+    eslogger availability, and DNS-encryption path conflicts. Everything
+    is read-only and feature-detected — absent tools are skipped
+    explicitly, and root-gated data (Little Snitch CLI export, traffic
+    log, eslogger/macmonitor capture) is reported with the manual sudo
+    command instead. The KnockKnock persistence scan (~30s, needs Full
+    Disk Access) and the osquery snapshot only run with deep=True. Use
+    investigate_network for native macOS network checks. Set
+    compare_last=True to diff findings against the previous run with the
+    same parameters."""
     return run_diagnostic_structured(
         "mac-network-addons.sh", deep=deep, compare_last=compare_last
     )
