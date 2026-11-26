@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=mac_diagnostics_mcp/scripts/lib-findings.sh
-source "$(dirname "$0")/lib-findings.sh"
-
-STDOUT_MODE=0
-OUTDIR=""
+source "$SCRIPT_DIR/lib-findings.sh"
+# shellcheck source=mac_diagnostics_mcp/scripts/lib-common.sh
+source "$SCRIPT_DIR/lib-common.sh"
 
 usage() {
   cat <<EOF
 mac-battery.sh
 
-Check macOS battery health, cycle count, and charging state (MacBook only).
+Check macOS battery health, cycle count, and charging state.
 
 Usage:
   $0 [options]
@@ -32,133 +32,43 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# Resolve the output directory after arg parsing. With --stdout (i.e. when
-# the MCP server calls us) default to a temp dir — an agent calling these
-# tools repeatedly must not fill the user's Desktop with report folders.
-# An explicit --out always wins.
-if [[ -z "$OUTDIR" ]]; then
-  if [[ "$STDOUT_MODE" -eq 1 ]]; then
-    OUTDIR=$(mktemp -d "${TMPDIR:-/tmp}/mac-battery.XXXXXX")
-  else
-    OUTDIR="$HOME/Desktop/mac-battery-$(date +%Y%m%d-%H%M%S)"
-  fi
-fi
+emit_findings() {
+  local report_file="$1"
 
-
-mkdir -p "$OUTDIR"
-REPORT="$OUTDIR/report.txt"
-
-section() {
-  echo
-  echo "============================================================"
-  echo "$1"
-  echo "============================================================"
-}
-
-JOBS_DIR=$(mktemp -d "${TMPDIR:-/tmp}/mac-diag-jobs.XXXXXX")
-trap 'rm -rf "$JOBS_DIR"' EXIT
-JOB_FILES=()
-JOB_PIDS=()
-
-# Runs each check concurrently instead of sequentially so total wall time
-# is bounded by the slowest single command rather than their sum — a
-# sequential run of several ~45s-bounded checks can exceed the MCP
-# client's ~240s call timeout.
-run() {
-  local title="$1"
-  shift
-
-  local timeout_secs=20
-  case "$*" in
-    *"log show"*|*"pmset -g log"*) timeout_secs=35 ;;
-  esac
-
-  local outfile="$JOBS_DIR/${#JOB_FILES[@]}.txt"
-  JOB_FILES+=("$outfile")
-
-  echo "Running: $title" >&2
-  {
-    section "$title"
-    echo "\$ $*"
-    echo
-    timeout "$timeout_secs" "$@" 2>&1 | tail -n 400 || echo "Command timed out or failed: $*"
-  } > "$outfile" &
-  JOB_PIDS+=("$!")
-}
-
-collect_jobs() {
-  local pid
-  for pid in "${JOB_PIDS[@]}"; do
-    wait "$pid" 2>/dev/null || true
-  done
-  local f
-  for f in "${JOB_FILES[@]}"; do
-    cat "$f" >> "$REPORT"
-  done
-}
-
-echo "Writing report to: $REPORT" >&2
-
-{
-  echo "macOS Battery Health Diagnostic Report"
-  echo "Generated: $(date)"
-  echo "Host: $(hostname)"
-  echo "User: $(whoami)"
-  echo
-  sw_vers
-} > "$REPORT"
-
-run "Current battery status" pmset -g batt
-
-run "Battery details (ioreg)" \
-  bash -c "ioreg -rn AppleSmartBattery | grep -Ei 'CurrentCapacity|MaxCapacity|DesignCapacity|CycleCount|IsCharging|ExternalConnected|Temperature|Voltage|Amperage|TimeRemaining|BatteryHealth|FullyCharged|AdapterDetails'"
-
-run "Power source info (system_profiler)" \
-  system_profiler SPPowerDataType
-
-run "Thermal state" \
-  pmset -g thermlog
-
-run "Recent battery / charging events (pmset log)" \
-  bash -c "pmset -g log | grep -Ei 'charge|battery|ac power|dc power|thermal|sleep|wake' | tail -100"
-
-collect_jobs
-
-# Machine-readable findings for agent consumers, parsed from the report.
-FINDINGS=$(
-  section "Machine-readable findings"
-
-  if ! grep -q "AppleSmartBattery" "$REPORT"; then
+  if grep -q '^BATTERY_PRESENT: no' "$report_file"; then
     finding INFO battery "no battery detected — desktop Mac"
-  else
-    health_pct=$(grep -oE 'Maximum Capacity: [0-9]+%' "$REPORT" | grep -oE '[0-9]+' | head -1 || true)
-    if [[ -n "$health_pct" ]]; then
-      if (( health_pct < 80 )); then
-        finding WARN battery "maximum capacity is ${health_pct}% of design — battery is worn"
-      else
-        finding INFO battery "maximum capacity is ${health_pct}% of design"
-      fi
-    fi
+    return 0
+  fi
 
-    cycles=$(grep -oE '"CycleCount" = [0-9]+' "$REPORT" | grep -oE '[0-9]+' | head -1 || true)
-    if [[ -n "$cycles" ]]; then
-      if (( cycles > 800 )); then
-        finding WARN battery "cycle count is ${cycles} — approaching the 1000-cycle design limit"
-      else
-        finding INFO battery "cycle count is ${cycles} (design limit ~1000)"
-      fi
-    fi
-
-    condition=$(grep -oE 'Condition: .*' "$REPORT" | head -1 | sed 's/Condition: //' || true)
-    if [[ -n "$condition" && "$condition" != "Normal" ]]; then
-      finding WARN battery "battery condition: ${condition}"
+  local health_pct
+  health_pct=$(grep -oE '^MAX_CAPACITY_PCT: [0-9]+' "$report_file" | grep -oE '[0-9]+$' | head -1 || true)
+  if [[ "$health_pct" =~ ^[0-9]+$ ]]; then
+    if (( health_pct < 80 )); then
+      finding WARN battery "maximum capacity is ${health_pct}% of design — battery is worn"
+    else
+      finding INFO battery "maximum capacity is ${health_pct}% of design"
     fi
   fi
-)
-printf '%s
-' "$FINDINGS" >> "$REPORT"
 
-cat <<EOF | tee -a "$REPORT" >/dev/null
+  local cycles
+  cycles=$(grep -oE '^CYCLE_COUNT: [0-9]+' "$report_file" | grep -oE '[0-9]+$' | head -1 || true)
+  if [[ "$cycles" =~ ^[0-9]+$ ]]; then
+    if (( cycles > 800 )); then
+      finding WARN battery "cycle count is ${cycles} — approaching the 1000-cycle design limit"
+    else
+      finding INFO battery "cycle count is ${cycles} (design limit ~1000)"
+    fi
+  fi
+
+  local condition
+  condition=$(grep -oE '^BATTERY_CONDITION: .+' "$report_file" | head -1 | cut -d' ' -f2- || true)
+  if [[ -n "$condition" && "$condition" != "Normal" && "$condition" != "unknown" ]]; then
+    finding WARN battery "battery condition: ${condition}"
+  fi
+}
+
+print_interpretation() {
+  cat <<EOF
 
 ============================================================
 Suggested interpretation
@@ -166,38 +76,75 @@ Suggested interpretation
 
 1. Battery health (system_profiler SPPowerDataType):
    - Condition: Normal / Service Recommended / Replace Soon / Replace Now
-   - Cycle count: typical max 1000 cycles on M-series MacBooks
-   - Maximum Capacity %: current vs design capacity
+   - Cycle count: typical design rating is 1000 cycles on modern MacBooks
+   - Maximum Capacity %: current full-charge capacity vs design capacity
 
 2. Key ioreg fields:
-   - MaxCapacity / DesignCapacity × 100 = approximate health %
+   - AppleRawMaxCapacity / DesignCapacity (Apple Silicon) = raw mAh health
    - CycleCount: total full charge cycles (< 1000 is healthy)
-   - Temperature: in hundredths of Celsius (30000 = 30°C)
-   - IsCharging: 1 = currently charging
-   - ExternalConnected: 1 = adapter plugged in
+   - Temperature: in hundredths of Celsius / Kelvin depending on platform
+   - IsCharging / ExternalConnected: current adapter and charge state
 
 3. Battery draining faster than expected:
-   - Check pmset -g assertions for sleep blockers
-   - Run mac-sleep-investigate.sh to check unexpected wakes
-   - Check Activity Monitor → Energy tab for high-drain processes
+   - Run mac-sleep-investigate.sh to check sleep blockers and dark wakes
+   - Check Activity Monitor -> Energy tab for high 12h Power processes
 
 4. Optimized Battery Charging:
-   - macOS learns charging patterns and holds at 80% when possible
-   - Disable in System Settings → Battery → Battery Health
+   - macOS holds charge at 80% when plugged in regularly (normal behavior)
 
-5. For detailed real-time power monitoring:
-   sudo powermetrics --samplers smc,battery -n 1
-
-6. If battery not detected or behaving strangely:
-   - SMC reset: shut down → hold Shift+Control+Option+Power for 10s
-   - PRAM/NVRAM reset: hold Cmd+Option+P+R at boot
+5. Power-management reset:
+   - Apple Silicon: shut down completely, wait 30 seconds, then power back on
+   - Intel Macs only: Shift+Control+Option+Power for 10s while shut down (SMC)
 
 EOF
+}
 
-if [[ "$STDOUT_MODE" -eq 1 ]]; then
-  cat "$REPORT"
-else
-  echo "Done."
-  echo "Report saved to:"
-  echo "$REPORT"
-fi
+check_findings_fixture
+init_report "mac-battery" "macOS Battery Health Diagnostic Report"
+
+run "Current battery status" pmset -g batt
+
+# Emit normalized BATTERY_* keys from ioreg + SPPowerDataType in one pass so
+# desktop detection never self-matches echoed `$ command` headers and capacity
+# percentages parse reliably across locales.
+# shellcheck disable=SC2016
+run --timeout 35 "Battery details and health (ioreg + system_profiler)" \
+  bash -c '
+    io=$(ioreg -rn AppleSmartBattery 2>/dev/null || true)
+    if [[ -z "$io" ]]; then
+      echo "BATTERY_PRESENT: no"
+      exit 0
+    fi
+    echo "BATTERY_PRESENT: yes"
+    cycles=$(echo "$io" | grep -oE "\"CycleCount\" = [0-9]+" | grep -oE "[0-9]+" | head -1 || true)
+    echo "CYCLE_COUNT: ${cycles:-unknown}"
+
+    sp=$(system_profiler SPPowerDataType 2>/dev/null || true)
+    # Match optional whitespace / UTF-8 NBSP before %.
+    pct=$(echo "$sp" | grep -E "Maximum Capacity:" | grep -oE "[0-9]+" | head -1 || true)
+    if [[ -z "$pct" ]]; then
+      nom=$(echo "$io" | grep -oE "\"NominalChargeCapacity\"[[:space:]]*=[[:space:]]*[0-9]+" | grep -oE "[0-9]+" | head -1 || true)
+      des=$(echo "$io" | grep -oE "\"DesignCapacity\"[[:space:]]*=[[:space:]]*[0-9]+" | grep -oE "[0-9]+" | head -1 || true)
+      if [[ "$nom" =~ ^[0-9]+$ && "$des" =~ ^[0-9]+$ ]] && (( des > 0 )); then
+        pct=$(( nom * 100 / des ))
+      fi
+    fi
+    echo "MAX_CAPACITY_PCT: ${pct:-unknown}"
+
+    cond=$(echo "$sp" | awk -F": " "/Condition:/ {print \$2; exit}" || true)
+    echo "BATTERY_CONDITION: ${cond:-unknown}"
+    echo
+    echo "--- ioreg AppleSmartBattery ---"
+    echo "$io" | grep -Ei "CurrentCapacity|MaxCapacity|DesignCapacity|NominalChargeCapacity|CycleCount|IsCharging|ExternalConnected|Temperature|Voltage|Amperage|TimeRemaining|BatteryHealth|FullyCharged|AdapterDetails" | head -60 || true
+    echo
+    echo "--- system_profiler SPPowerDataType ---"
+    echo "$sp" | head -120
+  '
+
+run "Thermal state" pmset -g thermlog
+
+run "Recent battery / charging events (pmset log)" \
+  bash -c "pmset -g log | grep -Ei 'charge|battery|ac power|dc power|thermal|sleep|wake' | tail -100"
+
+collect_jobs
+finish_report

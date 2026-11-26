@@ -3,13 +3,34 @@
 Deterministic keyword routing: a symptom string maps to an ordered list of
 tool calls. This centralizes "what should be checked for this complaint" in
 one auditable place instead of scattering it across docstrings and prompts.
-No ML, no heuristics that could silently drift — a lookup table.
+No ML, no heuristics that could silently drift — a word-boundary lookup table.
 """
 
-# Each entry: keywords, then an ordered plan of (tool, args, why) steps.
-# Order matters: cheapest/highest-signal first. Every tool named here must be
-# a registered MCP tool — tests/test_server.py enforces this.
-_ROUTES = [
+import re
+from typing import Any
+
+from typing_extensions import TypedDict
+
+
+class TriageStep(TypedDict):
+    tool: str
+    args: dict[str, Any]
+    why: str
+
+
+class TriageResult(TypedDict):
+    symptom: str
+    matched: list[str]
+    plan: list[TriageStep]
+    note: str
+
+
+# Each entry: keywords (matched on word boundaries so "hotspot" never hits
+# "hot" and "snapshots" never hits "nap"), then an ordered plan of
+# (tool, args, why) steps. Order matters: cheapest/highest-signal first.
+# Every tool named here must be a registered MCP tool — tests/test_server.py
+# enforces this.
+_ROUTES: list[tuple[tuple[str, ...], list[tuple[str, dict[str, Any], str]]]] = [
     (
         (
             "slow",
@@ -17,10 +38,16 @@ _ROUTES = [
             "beachball",
             "spinning",
             "lag",
+            "lagging",
             "frozen",
+            "freeze",
+            "freezing",
             "hot",
             "fan",
+            "fans",
             "overheat",
+            "overheating",
+            "throttling",
         ),
         [
             ("quick_health_check", {}, "fast overview to find the pressured subsystem"),
@@ -38,7 +65,7 @@ _ROUTES = [
         ],
     ),
     (
-        ("battery", "drain", "draining", "charge"),
+        ("battery", "drain", "draining", "drained", "charge", "charging"),
         [
             ("investigate_battery", {}, "battery health and cycle count first"),
             (
@@ -50,7 +77,7 @@ _ROUTES = [
         ],
     ),
     (
-        ("sleep", "wake", "wakes", "woke", "nap"),
+        ("sleep", "sleeping", "wake", "wakes", "waking", "woke", "nap", "insomnia"),
         [
             (
                 "investigate_sleep",
@@ -61,12 +88,22 @@ _ROUTES = [
         ],
     ),
     (
-        ("crash", "crashes", "panic", "restarts", "shutdown"),
+        (
+            "crash",
+            "crashes",
+            "crashing",
+            "crashed",
+            "panic",
+            "restarts",
+            "shutdown",
+            "hang",
+            "hangs",
+        ),
         [
             (
                 "investigate_crashes",
                 {"since": "24h"},
-                "crash/panic reports and OOM kills",
+                "crash/panic reports, hangs, and OOM kills",
             ),
             (
                 "investigate_cpu_memory",
@@ -83,14 +120,14 @@ _ROUTES = [
         ],
     ),
     (
-        ("backup", "time machine", "timemachine"),
+        ("backup", "backups", "time machine", "timemachine"),
         [
             ("backup_audit", {}, "destination, last-backup age, snapshot usage"),
             ("investigate_disk", {}, "backup destination lives on disk"),
         ],
     ),
     (
-        ("wifi", "wi-fi", "signal"),
+        ("wifi", "wi-fi", "signal", "rssi"),
         [
             ("wifi_quality", {}, "RSSI, noise, SNR, channel, transmit rate"),
             (
@@ -101,14 +138,37 @@ _ROUTES = [
         ],
     ),
     (
-        ("network", "internet", "dns", "offline", "connection"),
+        (
+            "little snitch",
+            "lulu",
+            "knockknock",
+            "spoof",
+            "spoofing",
+            "tamper",
+            "hijack",
+            "mitm",
+            "proxy",
+            "dnscrypt",
+        ),
+        [
+            ("investigate_network", {}, "DNS-tamper, proxy/PAC, and ARP checks"),
+            (
+                "check_network_addons",
+                {},
+                "third-party firewall, DNS proxy, and Endpoint Security state",
+            ),
+            ("security_audit", {}, "baseline system controls and persistence"),
+        ],
+    ),
+    (
+        ("network", "internet", "dns", "offline", "connection", "hotspot", "ethernet"),
         [
             ("investigate_network", {}, "connectivity, DNS, routing"),
             ("quick_health_check", {}, "rules out a wider system problem"),
         ],
     ),
     (
-        ("security", "secure", "malware", "virus", "hacked", "suspicious"),
+        ("security", "secure", "malware", "virus", "hacked", "suspicious", "firewall"),
         [
             ("security_audit", {}, "baseline controls and persistence spot-check"),
             ("investigate_startup_items", {}, "full launch-services picture"),
@@ -116,7 +176,7 @@ _ROUTES = [
         ],
     ),
     (
-        ("startup", "login", "boot", "launch"),
+        ("startup", "login", "boot", "launch", "launchd"),
         [
             ("investigate_startup_items", {}, "agents, daemons, login items"),
             ("security_audit", {}, "unsigned or temp-path persistence items"),
@@ -133,28 +193,57 @@ _ROUTES = [
             ("security_audit", {}, "pending security updates weaken the baseline"),
         ],
     ),
+    (
+        ("mcp", "claude desktop", "cursor"),
+        [
+            (
+                "list_mcp_servers",
+                {},
+                "MCP server configs and path health across clients",
+            ),
+        ],
+    ),
+    (
+        ("node", "nodejs", "npm", "bun"),
+        [
+            (
+                "inspect_node_packages",
+                {},
+                "Node/Bun installations and outdated globals",
+            ),
+        ],
+    ),
+]
+
+_COMPILED_ROUTES: list[
+    tuple[list[tuple[str, re.Pattern[str]]], list[tuple[str, dict[str, Any], str]]]
+] = [
+    (
+        [(kw, re.compile(rf"\b{re.escape(kw)}\b", re.IGNORECASE)) for kw in keywords],
+        steps,
+    )
+    for keywords, steps in _ROUTES
 ]
 
 _FALLBACK_NOTE = (
     "No symptom keyword matched. Start with quick_health_check and follow its "
     "findings. Known symptom families: slow, battery, sleep, crash, disk, "
-    "network, security, startup, update."
+    "backup, wifi, network, addons/tamper, security, startup, update, mcp, node."
 )
 
 
-def triage_plan(symptom: str) -> dict:
+def triage_plan(symptom: str) -> TriageResult:
     """Map a symptom description to an ordered diagnostic tool plan."""
-    text = symptom.lower()
-    plan = []
-    matched = []
-    for keywords, steps in _ROUTES:
-        hit = [k for k in keywords if k in text]
+    plan: list[TriageStep] = []
+    matched: list[str] = []
+    for kw_patterns, steps in _COMPILED_ROUTES:
+        hit = [kw for kw, pat in kw_patterns if pat.search(symptom)]
         if hit:
             matched.extend(hit)
             for tool, args, why in steps:
                 # First route to claim a tool wins; later routes don't re-add it.
                 if not any(step["tool"] == tool for step in plan):
-                    plan.append({"tool": tool, "args": args, "why": why})
+                    plan.append({"tool": tool, "args": dict(args), "why": why})
 
     if not plan:
         return {

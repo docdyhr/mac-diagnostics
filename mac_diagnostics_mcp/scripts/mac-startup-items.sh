@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=mac_diagnostics_mcp/scripts/lib-findings.sh
-source "$(dirname "$0")/lib-findings.sh"
+source "$SCRIPT_DIR/lib-findings.sh"
+# shellcheck source=mac_diagnostics_mcp/scripts/lib-common.sh
+source "$SCRIPT_DIR/lib-common.sh"
+
 # The optional assessment here is forced by --assess, not --deep.
 SKIP_FORCE_HINT="--assess"
-
-STDOUT_MODE=0
-OUTDIR=""
 ASSESS=0
 
 usage() {
@@ -37,82 +38,117 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# Resolve the output directory after arg parsing. With --stdout (i.e. when
-# the MCP server calls us) default to a temp dir — an agent calling these
-# tools repeatedly must not fill the user's Desktop with report folders.
-# An explicit --out always wins.
-if [[ -z "$OUTDIR" ]]; then
-  if [[ "$STDOUT_MODE" -eq 1 ]]; then
-    OUTDIR=$(mktemp -d "${TMPDIR:-/tmp}/mac-startup-items.XXXXXX")
-  else
-    OUTDIR="$HOME/Desktop/mac-startup-items-$(date +%Y%m%d-%H%M%S)"
+emit_findings() {
+  local report_file="$1"
+
+  if grep -q '^SKIPPED: Persistence items: code-signing spot-check' "$report_file"; then
+    finding INFO startup "persistence code-signing spot-check skipped — re-run with assess=true to include it"
   fi
-fi
 
+  local third_party user_agents sys_daemons
+  third_party=$(grep -oE '^THIRD_PARTY_LOADED: [0-9]+' "$report_file" | grep -oE '[0-9]+$' | head -1 || true)
+  [[ "$third_party" =~ ^[0-9]+$ ]] && finding INFO startup "${third_party} non-Apple launch services currently loaded"
 
-mkdir -p "$OUTDIR"
-REPORT="$OUTDIR/report.txt"
+  user_agents=$(grep -oE '^USER_AGENTS_COUNT: [0-9]+' "$report_file" | grep -oE '[0-9]+$' | head -1 || true)
+  sys_daemons=$(grep -oE '^SYS_DAEMONS_COUNT: [0-9]+' "$report_file" | grep -oE '[0-9]+$' | head -1 || true)
+  if [[ "$user_agents" =~ ^[0-9]+$ && "$sys_daemons" =~ ^[0-9]+$ ]]; then
+    finding INFO startup "${user_agents} user LaunchAgents, ${sys_daemons} system LaunchDaemons installed"
+    if (( sys_daemons > 10 )); then
+      finding WARN startup "${sys_daemons} system LaunchDaemons is a lot — review what needs root at boot"
+    fi
+  fi
 
-section() {
-  echo
-  echo "============================================================"
-  echo "$1"
-  echo "============================================================"
+  # Assessment results (present when --assess ran).
+  if grep -q '^ITEM_STATUS|' "$report_file"; then
+    local unsigned adhoc adhoc_brew unreadable temp_path missing scripts_n capped line name prog
+    unsigned=$(grep -c '|UNSIGNED$' "$report_file" || true)
+    adhoc=$(grep -c '|ADHOC$' "$report_file" || true)
+    adhoc_brew=$(grep -c '|ADHOC-BREW$' "$report_file" || true)
+    unreadable=$(grep -c '|UNREADABLE$' "$report_file" || true)
+    temp_path=$(grep -c '|TEMP-PATH$' "$report_file" || true)
+    missing=$(grep -c '|MISSING$' "$report_file" || true)
+    scripts_n=$(grep -c '|SCRIPT$' "$report_file" || true)
+    capped=$(grep -c '|CAPPED-AT-100$' "$report_file" || true)
+
+    if (( scripts_n > 0 )); then
+      finding INFO startup "${scripts_n} persistence item(s) run scripts (expected to be unsigned; verify target paths in report)"
+    fi
+    if (( adhoc_brew > 0 )); then
+      finding INFO startup "${adhoc_brew} Homebrew persistence binary(ies) use linker ad-hoc signatures (expected for brew services)"
+    fi
+    if (( unsigned > 0 )); then
+      while IFS= read -r line; do
+        name=$(echo "$line" | cut -d'|' -f2)
+        prog=$(echo "$line" | cut -d'|' -f3)
+        finding WARN startup "unsigned binary in persistence item $name: $prog"
+      done < <(grep '|UNSIGNED$' "$report_file" | head -5)
+      (( unsigned > 5 )) && finding WARN startup "...and $((unsigned - 5)) more unsigned persistence item(s) — see report"
+    fi
+    if (( adhoc > 0 )); then
+      while IFS= read -r line; do
+        name=$(echo "$line" | cut -d'|' -f2)
+        prog=$(echo "$line" | cut -d'|' -f3)
+        finding WARN startup "ad-hoc signed binary (no Apple/Developer ID authority) in persistence item $name: $prog"
+      done < <(grep '|ADHOC$' "$report_file" | head -5)
+      (( adhoc > 5 )) && finding WARN startup "...and $((adhoc - 5)) more ad-hoc signed persistence item(s) — see report"
+    fi
+    if (( unreadable > 0 )); then
+      while IFS= read -r line; do
+        name=$(echo "$line" | cut -d'|' -f2)
+        prog=$(echo "$line" | cut -d'|' -f3)
+        finding INFO startup "cannot verify signature of root-only persistence item $name: $prog (verify with: sudo codesign -v \"$prog\")"
+      done < <(grep '|UNREADABLE$' "$report_file" | head -5)
+      (( unreadable > 5 )) && finding INFO startup "...and $((unreadable - 5)) more unverifiable persistence item(s) — see report"
+    fi
+    if (( temp_path > 0 )); then
+      while IFS= read -r line; do
+        name=$(echo "$line" | cut -d'|' -f2)
+        prog=$(echo "$line" | cut -d'|' -f3)
+        finding WARN startup "persistence item $name runs from a temp path: $prog"
+      done < <(grep '|TEMP-PATH$' "$report_file" | head -5)
+    fi
+    if (( missing > 0 )); then
+      finding INFO startup "${missing} persistence item(s) point at missing binaries or scripts (stale entries)"
+    fi
+    if (( unsigned == 0 && adhoc == 0 && temp_path == 0 && unreadable == 0 && capped == 0 )); then
+      finding INFO startup "all checked third-party persistence items are signed and in sane locations"
+    fi
+  fi
 }
 
-JOBS_DIR=$(mktemp -d "${TMPDIR:-/tmp}/mac-diag-jobs.XXXXXX")
-trap 'rm -rf "$JOBS_DIR"' EXIT
-JOB_FILES=()
-JOB_PIDS=()
+print_interpretation() {
+  cat <<EOF
 
-# Runs each check concurrently instead of sequentially so total wall time
-# is bounded by the slowest single command rather than their sum — a
-# sequential run of several ~45s-bounded checks can exceed the MCP
-# client's ~240s call timeout.
-run() {
-  local title="$1"
-  shift
+============================================================
+Suggested interpretation
+============================================================
 
-  local timeout_secs=20
-  case "$*" in
-    *"log show"*|*"pmset -g log"*) timeout_secs=35 ;;
-    *lib-assess*) timeout_secs=60 ;;
-  esac
+1. Non-Apple launchctl entries are third-party services loaded at login.
+2. Check ~/Library/LaunchAgents for user-specific agents:
+   plutil -p ~/Library/LaunchAgents/<name>.plist
+3. Login items (System Events / Background Task Management):
+   Manage in System Settings -> General -> Login Items & Extensions
+4. To disable a user LaunchAgent cleanly:
+   launchctl bootout gui/\$(id -u) ~/Library/LaunchAgents/<name>.plist
 
-  local outfile="$JOBS_DIR/${#JOB_FILES[@]}.txt"
-  JOB_FILES+=("$outfile")
-
-  echo "Running: $title" >&2
-  {
-    section "$title"
-    echo "\$ $*"
-    echo
-    timeout "$timeout_secs" "$@" 2>&1 | tail -n 400 || echo "Command timed out or failed: $*"
-  } > "$outfile" &
-  JOB_PIDS+=("$!")
+EOF
 }
 
-collect_jobs() {
-  local pid
-  for pid in "${JOB_PIDS[@]}"; do
-    wait "$pid" 2>/dev/null || true
-  done
-  local f
-  for f in "${JOB_FILES[@]}"; do
-    cat "$f" >> "$REPORT"
-  done
-}
+check_findings_fixture
+init_report "mac-startup-items" "macOS Startup Items Diagnostic Report"
 
-echo "Writing report to: $REPORT" >&2
-
-{
-  echo "macOS Startup Items Diagnostic Report"
-  echo "Generated: $(date)"
-  echo "Host: $(hostname)"
-  echo "User: $(whoami)"
-  echo
-  sw_vers
-} > "$REPORT"
+# shellcheck disable=SC2016
+run "Startup inventory counts" \
+  bash -c '
+    tp=$(launchctl list 2>/dev/null | grep -viE "com\.apple|^PID|^-" | grep -c . || true)
+    ua=$(find "$HOME/Library/LaunchAgents" -maxdepth 1 -type f -name "*.plist" 2>/dev/null | wc -l | tr -d " ")
+    sa=$(find /Library/LaunchAgents -maxdepth 1 -type f -name "*.plist" 2>/dev/null | wc -l | tr -d " ")
+    sd=$(find /Library/LaunchDaemons -maxdepth 1 -type f -name "*.plist" 2>/dev/null | wc -l | tr -d " ")
+    echo "THIRD_PARTY_LOADED: ${tp:-0}"
+    echo "USER_AGENTS_COUNT: ${ua:-0}"
+    echo "SYS_AGENTS_COUNT: ${sa:-0}"
+    echo "SYS_DAEMONS_COUNT: ${sd:-0}"
+  '
 
 run "All running launchctl services" launchctl list
 
@@ -122,10 +158,10 @@ run "Non-Apple user services" \
 run "User LaunchAgents (files)" \
   bash -c "find ~/Library/LaunchAgents -maxdepth 1 -type f -name '*.plist' -print 2>/dev/null | sort || echo 'None'"
 
-run "System LaunchAgents (third-party files)" \
+run "System LaunchAgents (files)" \
   bash -c "find /Library/LaunchAgents -maxdepth 1 -type f -name '*.plist' -print 2>/dev/null | sort || echo 'None'"
 
-run "System LaunchDaemons (third-party files)" \
+run "System LaunchDaemons (files)" \
   bash -c "find /Library/LaunchDaemons -maxdepth 1 -type f -name '*.plist' -print 2>/dev/null | sort || echo 'None'"
 
 run "Login items (System Events)" \
@@ -137,111 +173,13 @@ run "Startup system profiler" \
 run "Processes often responsible for keeping Macs awake" \
   bash -c "ps aux | grep -Ei 'docker|ollama|lm studio|lms|chrome|brave|firefox|zed|code|backup|rsync|tailscale|parallels|vmware|utm|zoom|teams|spotify|node|python|mcp' | grep -v grep || echo 'None found'"
 
-# Optional assessment: code-signing spot-check of third-party persistence
-# items (shared lib-assess.sh, same logic as mac-security.sh). The MCP tool
-# passes --assess by default; plain CLI runs skip it and say so.
 if (( ASSESS )); then
-  run "Persistence items: code-signing spot-check" \
-    bash "$(dirname "$0")/lib-assess.sh"
+  run --timeout 60 "Persistence items: code-signing spot-check" \
+    bash "$SCRIPT_DIR/lib-assess.sh"
 else
   skip_check "Persistence items: code-signing spot-check"
 fi
 
 collect_jobs
-
 print_skipped_checks >> "$REPORT"
-
-# Machine-readable findings for agent consumers.
-FINDINGS=$(
-  section "Machine-readable findings"
-
-  if (( ! ASSESS )); then
-    finding INFO startup "persistence code-signing spot-check skipped — re-run with assess=true to include it"
-  fi
-
-  third_party=$(launchctl list 2>/dev/null | grep -viE 'com\.apple|^PID|^-' | grep -c . || true)
-  finding INFO startup "${third_party} non-Apple launch services currently loaded"
-
-  user_agents=$(find ~/Library/LaunchAgents -maxdepth 1 -type f -name '*.plist' 2>/dev/null | wc -l | tr -d ' ')
-  sys_daemons=$(find /Library/LaunchDaemons -maxdepth 1 -type f -name '*.plist' 2>/dev/null | wc -l | tr -d ' ')
-  finding INFO startup "${user_agents} user LaunchAgents, ${sys_daemons} system LaunchDaemons installed"
-
-  if (( sys_daemons > 10 )); then
-    finding WARN startup "${sys_daemons} system LaunchDaemons is a lot — review what needs root at boot"
-  fi
-
-  # Assessment results (only present when --assess ran).
-  unsigned=$(grep -c '|UNSIGNED$' "$REPORT" || true)
-  unreadable=$(grep -c '|UNREADABLE$' "$REPORT" || true)
-  temp_path=$(grep -c '|TEMP-PATH$' "$REPORT" || true)
-  if (( unsigned > 0 )); then
-    while IFS= read -r line; do
-      name=$(echo "$line" | cut -d'|' -f2)
-      prog=$(echo "$line" | cut -d'|' -f3)
-      finding WARN startup "unsigned binary in persistence item $name: $prog"
-    done < <(grep '|UNSIGNED$' "$REPORT" | head -5)
-    (( unsigned > 5 )) && finding WARN startup "...and $((unsigned - 5)) more unsigned persistence item(s) — see report"
-  fi
-  if (( unreadable > 0 )); then
-    while IFS= read -r line; do
-      name=$(echo "$line" | cut -d'|' -f2)
-      prog=$(echo "$line" | cut -d'|' -f3)
-      finding INFO startup "cannot verify signature of root-only persistence item $name: $prog (verify with: sudo codesign -v $prog)"
-    done < <(grep '|UNREADABLE$' "$REPORT" | head -5)
-    (( unreadable > 5 )) && finding INFO startup "...and $((unreadable - 5)) more unverifiable persistence item(s) — see report"
-  fi
-  if (( temp_path > 0 )); then
-    while IFS= read -r line; do
-      name=$(echo "$line" | cut -d'|' -f2)
-      prog=$(echo "$line" | cut -d'|' -f3)
-      finding WARN startup "persistence item $name runs from a temp path: $prog"
-    done < <(grep '|TEMP-PATH$' "$REPORT" | head -5)
-  fi
-  if (( ASSESS && unsigned == 0 && temp_path == 0 && unreadable == 0 )); then
-    finding INFO startup "all checked third-party persistence items are signed and in sane locations"
-  fi
-)
-printf '%s
-' "$FINDINGS" >> "$REPORT"
-
-cat <<EOF | tee -a "$REPORT" >/dev/null
-
-============================================================
-Suggested interpretation
-============================================================
-
-1. Non-Apple launchctl entries are third-party services loaded at login.
-
-2. Check ~/Library/LaunchAgents for user-specific agents.
-   To inspect a plist:
-   defaults read ~/Library/LaunchAgents/<name>.plist
-
-3. Login items (System Events) are apps set to open at login.
-   Manage in: System Settings → General → Login Items & Extensions
-
-4. Known common startup items:
-   - Docker Desktop:        com.docker.*
-   - Dropbox:               com.dropbox.*
-   - Homebrew services:     homebrew.mxcl.*
-   - Tailscale:             com.tailscale.*
-   - 1Password:             com.1password.*
-   - Zoom:                  us.zoom.*
-
-5. To disable a launchctl agent:
-   launchctl unload ~/Library/LaunchAgents/<name>.plist
-
-6. To remove a login item:
-   System Settings → General → Login Items → select → minus button
-
-7. For live service status:
-   launchctl print gui/$(id -u)
-
-EOF
-
-if [[ "$STDOUT_MODE" -eq 1 ]]; then
-  cat "$REPORT"
-else
-  echo "Done."
-  echo "Report saved to:"
-  echo "$REPORT"
-fi
+finish_report

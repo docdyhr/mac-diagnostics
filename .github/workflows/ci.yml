@@ -21,10 +21,10 @@ jobs:
         run: pip install ".[dev]"
 
       - name: ruff check
-        run: ruff check mac_diagnostics_mcp/
+        run: ruff check mac_diagnostics_mcp/ tests/
 
       - name: ruff format check
-        run: ruff format --check mac_diagnostics_mcp/
+        run: ruff format --check mac_diagnostics_mcp/ tests/
 
       - name: bash -n (syntax check)
         run: bash -n mac_diagnostics_mcp/scripts/*.sh
@@ -50,9 +50,6 @@ jobs:
       - name: pytest
         run: pytest
 
-      - name: Install GNU timeout (coreutils)
-        run: brew install coreutils
-
       - name: Smoke test diagnostic scripts
         run: |
           set -euo pipefail
@@ -60,10 +57,12 @@ jobs:
             name=$(basename "$script")
             echo "=== smoke: $name"
             out=$(mktemp)
-            "$script" --stdout --out "$(mktemp -d)/report" >"$out" 2>/dev/null || {
+            out_dir=$(mktemp -d)
+            "$script" --stdout --out "$out_dir/report" >"$out" 2>/dev/null || {
               echo "::error::$name exited non-zero"
               exit 1
             }
+            rm -rf "$out_dir"
             # Every report must have a header and the findings section
             # Header convention: first line is "macOS <thing> ... Report"
             # (or the Quick Health Check banner) — match the convention,
@@ -72,4 +71,5 @@ jobs:
               || { echo "::error::$name: missing report header"; exit 1; }
             grep -q "Machine-readable findings" "$out" \
               || { echo "::error::$name: missing findings section"; exit 1; }
+            rm -f "$out"
           done

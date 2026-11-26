@@ -103,15 +103,17 @@ def test_prompt_renders_workflow():
     assert "findings" in text
 
 
-def test_all_read_only_tools_accept_compare_last():
+def test_all_read_only_tools_accept_compare_last_and_include_report():
     async def body(client):
         return {t.name: t for t in await client.list_tools()}
 
     tools = run(body)
-    # triage runs no diagnostic, so it has no findings to diff
+    # triage runs no diagnostic, so it has no findings or prose report
     for name in READ_ONLY_TOOLS - {"triage"}:
         props = tools[name].inputSchema.get("properties", {})
         assert "compare_last" in props, f"{name}: missing compare_last parameter"
+        assert "include_report" in props, f"{name}: missing include_report parameter"
+        assert tools[name].outputSchema is not None, f"{name}: missing outputSchema"
 
 
 class TestTriage:
@@ -122,6 +124,7 @@ class TestTriage:
         tools = run(body)
         assert "triage" in tools
         assert tools["triage"].annotations.readOnlyHint is True
+        assert tools["triage"].outputSchema is not None
 
     def test_battery_symptom_routes_battery_first(self):
         result = run(
@@ -130,6 +133,42 @@ class TestTriage:
         plan = result.structured_content["plan"]
         assert plan[0]["tool"] == "investigate_battery"
         assert "investigate_sleep" in [s["tool"] for s in plan]
+
+    def test_word_boundaries_prevent_substring_false_matches(self):
+        # "hotspot" must not hit "hot" (slow), and "snapshots" must not hit "nap".
+        hotspot = run(
+            lambda c: c.call_tool(
+                "triage", {"symptom": "my iPhone hotspot has no internet"}
+            )
+        ).structured_content
+        assert "hot" not in hotspot["matched"]
+        assert hotspot["plan"][0]["tool"] == "investigate_network"
+
+        snaps = run(
+            lambda c: c.call_tool(
+                "triage", {"symptom": "Time Machine snapshots filling disk"}
+            )
+        ).structured_content
+        assert "nap" not in snaps["matched"]
+        assert "investigate_sleep" not in [s["tool"] for s in snaps["plan"]]
+
+    def test_routes_network_addons_mcp_and_node_tools(self):
+        addons = run(
+            lambda c: c.call_tool(
+                "triage", {"symptom": "Little Snitch DNS spoofing check"}
+            )
+        ).structured_content
+        assert "check_network_addons" in [s["tool"] for s in addons["plan"]]
+
+        mcp_res = run(
+            lambda c: c.call_tool("triage", {"symptom": "Claude Desktop MCP broken"})
+        ).structured_content
+        assert mcp_res["plan"][0]["tool"] == "list_mcp_servers"
+
+        node_res = run(
+            lambda c: c.call_tool("triage", {"symptom": "npm global packages outdated"})
+        ).structured_content
+        assert node_res["plan"][0]["tool"] == "inspect_node_packages"
 
     def test_unknown_symptom_falls_back_to_quick_health(self):
         result = run(lambda c: c.call_tool("triage", {"symptom": "it is being weird"}))

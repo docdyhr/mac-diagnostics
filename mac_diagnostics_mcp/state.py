@@ -10,14 +10,44 @@ degrades quietly on I/O or parse errors.
 import json
 import os
 import re
+import tempfile
+from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
+from typing import NotRequired
+
+from typing_extensions import TypedDict
 
 SCHEMA_VERSION = 1
 MAX_RECORDS = 100
 PRUNE_TO = 50
 
+_MAC_RE = re.compile(r"(?:[0-9a-fA-F]{1,2}:){5}[0-9a-fA-F]{1,2}")
 _DIGITS_RE = re.compile(r"\d+")
+
+
+class Finding(TypedDict):
+    severity: str
+    domain: str
+    detail: str
+    suggestion: NotRequired[str]
+
+
+class ChangedFinding(TypedDict):
+    key: str
+    was: str
+    now: str
+    severity_change: NotRequired[str]
+
+
+class Delta(TypedDict, total=False):
+    compared_to: str | None
+    params_mismatch: bool
+    new: list[Finding]
+    resolved: list[Finding]
+    changed: list[ChangedFinding]
+    status_change: str
+    error: str
 
 
 def state_dir() -> Path:
@@ -34,28 +64,27 @@ def _state_file(script_name: str) -> Path:
 
 
 def mask_numbers(text: str) -> str:
-    """Normalize a finding detail for identity: '92% full' -> '#% full'."""
-    return _DIGITS_RE.sub("#", text)
+    """Normalize variable quantities/addresses for identity matching.
+
+    Replaces MAC addresses first (so gateway MAC changes match as `changed`
+    rather than `resolved` + `new`) and then runs of digits (`92% full` ->
+    `#% full`).
+    """
+    masked = _MAC_RE.sub("<mac>", text)
+    return _DIGITS_RE.sub("#", masked)
 
 
 def _finding_key(finding: dict) -> str:
-    return (
-        f"{finding['severity']}|{finding['domain']}|{mask_numbers(finding['detail'])}"
-    )
+    """Identity key excludes severity so WARN -> CRIT diffs as `changed`."""
+    return f"{finding['domain']}|{mask_numbers(finding['detail'])}"
 
 
-def _metrics(findings: list[dict]) -> dict[str, int]:
-    """Best-effort numeric metrics: first integer in each finding detail."""
-    out = {}
-    for f in findings:
-        m = _DIGITS_RE.search(f["detail"])
-        if m:
-            out[_finding_key(f)] = int(m.group())
-    return out
+def _exact_tuple(finding: dict) -> tuple[str, str, str]:
+    return (finding["severity"], finding["domain"], finding["detail"])
 
 
 def record_run(
-    script_name: str, params: dict, status: str, findings: list[dict]
+    script_name: str, params: dict, status: str, findings: list[Finding]
 ) -> None:
     """Append one run record. Failures are swallowed — state is auxiliary."""
     try:
@@ -69,33 +98,52 @@ def record_run(
             "params": params,
             "status": status,
             "findings": findings,
-            "metrics": _metrics(findings),
         }
         path = _state_file(script_name)
-        with path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(record) + "\n")
-        os.chmod(path, 0o600)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(record) + "\n")
+        except Exception:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            raise
         _prune(path)
     except OSError:
         pass
 
 
 def _prune(path: Path) -> None:
+    """Atomically rewrite the state file to its most recent PRUNE_TO lines."""
+    tmp_name: str | None = None
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
-        if len(lines) > MAX_RECORDS:
-            path.write_text("\n".join(lines[-PRUNE_TO:]) + "\n", encoding="utf-8")
-            os.chmod(path, 0o600)
+        if len(lines) <= MAX_RECORDS:
+            return
+        payload = "\n".join(lines[-PRUNE_TO:]) + "\n"
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            delete=False,
+        ) as tmp:
+            tmp_name = tmp.name
+            os.fchmod(tmp.fileno(), 0o600)
+            tmp.write(payload)
+        os.replace(tmp_name, path)
     except OSError:
-        pass
+        if tmp_name:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
 
 
-def load_runs(script_name: str) -> list[dict]:
-    """All stored runs for a script, oldest first. Corrupt lines skipped."""
-    try:
-        lines = _state_file(script_name).read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return []
+def _parse_lines(lines: list[str]) -> list[dict]:
     runs = []
     for line in lines:
         try:
@@ -107,38 +155,94 @@ def load_runs(script_name: str) -> list[dict]:
     return runs
 
 
+def load_runs(script_name: str) -> list[dict]:
+    """All stored runs for a script, oldest first. Corrupt lines skipped."""
+    try:
+        lines = _state_file(script_name).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    return _parse_lines(lines)
+
+
 def compute_delta(
-    script_name: str, params: dict, status: str, findings: list[dict]
-) -> dict | None:
+    script_name: str, params: dict, status: str, findings: list[Finding]
+) -> Delta | None:
     """Diff current findings against the most recent comparable run.
 
-    Comparisons only match runs with identical params; with no param-identical
+    Comparisons prefer runs with identical params; with no param-identical
     run, fall back to the most recent run and flag params_mismatch. Returns
-    None when there is no baseline at all.
+    None when no baseline file exists yet, or `{"error": ...}` if state
+    storage is unreadable.
     """
-    runs = load_runs(script_name)
+    path = _state_file(script_name)
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return {"error": f"state unreadable ({exc.__class__.__name__})"}
+
+    runs = _parse_lines(lines)
     if not runs:
         return None
     same_params = [r for r in runs if r.get("params") == params]
     params_mismatch = not same_params
     baseline = (same_params or runs)[-1]
 
-    base_by_key = {_finding_key(f): f for f in baseline.get("findings", [])}
-    curr_by_key = {_finding_key(f): f for f in findings}
+    base_findings: list[Finding] = list(baseline.get("findings", []))
+    curr_findings: list[Finding] = list(findings)
 
-    new = [f for k, f in curr_by_key.items() if k not in base_by_key]
-    resolved = [f for k, f in base_by_key.items() if k not in curr_by_key]
-    changed = [
-        {
-            "key": k,
-            "was": base_by_key[k]["detail"],
-            "now": curr_by_key[k]["detail"],
-        }
-        for k in curr_by_key
-        if k in base_by_key and base_by_key[k]["detail"] != curr_by_key[k]["detail"]
-    ]
+    # 1. Cancel out exact 1-for-1 unchanged findings so multi-item domains
+    #    never overwrite each other in a dict comprehension.
+    base_remaining = list(base_findings)
+    curr_remaining: list[Finding] = []
+    for f in curr_findings:
+        target = _exact_tuple(f)
+        matched_idx = next(
+            (i for i, b in enumerate(base_remaining) if _exact_tuple(b) == target),
+            None,
+        )
+        if matched_idx is not None:
+            base_remaining.pop(matched_idx)
+        else:
+            curr_remaining.append(f)
 
-    delta = {
+    # 2. Group remaining findings by normalized key (domain + masked detail)
+    #    so numeric shifts and severity transitions pair up as `changed`.
+    base_by_key: dict[str, list[Finding]] = defaultdict(list)
+    for b in base_remaining:
+        base_by_key[_finding_key(b)].append(b)
+
+    curr_by_key: dict[str, list[Finding]] = defaultdict(list)
+    for c in curr_remaining:
+        curr_by_key[_finding_key(c)].append(c)
+
+    new: list[Finding] = []
+    resolved: list[Finding] = []
+    changed: list[ChangedFinding] = []
+
+    seen_keys = list(dict.fromkeys([*curr_by_key.keys(), *base_by_key.keys()]))
+    for k in seen_keys:
+        b_list = base_by_key.get(k, [])
+        c_list = curr_by_key.get(k, [])
+        paired = min(len(b_list), len(c_list))
+        for i in range(paired):
+            b_item = b_list[i]
+            c_item = c_list[i]
+            change: ChangedFinding = {
+                "key": k,
+                "was": b_item["detail"],
+                "now": c_item["detail"],
+            }
+            if b_item["severity"] != c_item["severity"]:
+                change["severity_change"] = (
+                    f"{b_item['severity']} -> {c_item['severity']}"
+                )
+            changed.append(change)
+        new.extend(c_list[paired:])
+        resolved.extend(b_list[paired:])
+
+    delta: Delta = {
         "compared_to": baseline.get("ts"),
         "params_mismatch": params_mismatch,
         "new": new,

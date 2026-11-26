@@ -42,10 +42,11 @@ no Python required:
 - `mac-sleep-investigate.sh` — sleep blockers, wake reasons, dark wakes, always-awake processes.
 - `mac-cpu-memory.sh` — CPU usage, memory pressure, swap, thermal throttling.
 - `mac-disk-health.sh` — free space, SMART status, large home directories, Time Machine state.
-- `mac-network.sh` — interfaces, routes, DNS, connectivity, listening ports, HTTP latency.
+- `mac-network.sh` — interfaces, routes, DNS, connectivity, listening ports, HTTP latency, DNS-tamper/proxy/ARP checks.
+- `mac-network-addons.sh` — third-party network/security add-ons (Little Snitch, LuLu, KnockKnock, Mac Monitor, dnscrypt-proxy).
 - `mac-crashes.sh` — crash/hang trends: repeat offenders, panics, OOM kills, hang reports (.ips/.diag and legacy .crash).
 - `mac-battery.sh` — battery health, cycle count, charging state and history.
-- `mac-startup-items.sh` — launch agents/daemons, login items, startup services.
+- `mac-startup-items.sh` — launch agents/daemons, login items, startup services, persistence code-signing spot-check.
 - `mac-security.sh` — FileVault, SIP, Gatekeeper, XProtect, firewall, sharing services, account hygiene, persistence spot-check.
 - `mac-backup.sh` — Time Machine destination, last-backup age, snapshot usage.
 - `mac-storage.sh` — what fills the disk: purgeable space, heavyweight directories (Xcode, simulators, Docker, caches, iOS backups).
@@ -80,9 +81,11 @@ crash report takes well under a second.
 
 ## Tools
 
-The server exposes 18 tools. Each returns `status`
-(`ok`/`info`/`warn`/`crit`), a machine-readable `findings` list, and the
-full prose `report`. Check findings first; read the report for detail.
+The server exposes 18 tools. Each diagnostic tool returns `status`
+(`ok`/`info`/`warn`/`crit`/`incomplete`), a machine-readable `findings`
+list, and the prose `report` (or pass `include_report: false` for
+low-token multi-tool sweeps). Check findings first; read the report for
+detail.
 
 Every read-only tool accepts `compare_last: true` — diffs findings
 against the previous run and adds a `delta` key
@@ -208,6 +211,7 @@ Guided multi-tool workflows shipped with the server: `diagnose_slow_mac`,
 ./mac_diagnostics_mcp/scripts/mac-cpu-memory.sh --since 2h
 ./mac_diagnostics_mcp/scripts/mac-disk-health.sh
 ./mac_diagnostics_mcp/scripts/mac-network.sh
+./mac_diagnostics_mcp/scripts/mac-network-addons.sh
 ./mac_diagnostics_mcp/scripts/mac-security.sh
 ./mac_diagnostics_mcp/scripts/mac-backup.sh
 ./mac_diagnostics_mcp/scripts/mac-storage.sh
@@ -223,13 +227,14 @@ Guided multi-tool workflows shipped with the server: `diagnose_slow_mac`,
 ```
 
 By default each script writes a timestamped report folder on your
-Desktop; with `--stdout` (the mode the MCP server uses) it goes to a temp
-dir instead. Use `--out PATH` to choose explicitly.
+Desktop; with `--stdout` (the mode the MCP server uses) it uses an
+ephemeral temp dir that is cleaned up automatically on exit. Use
+`--out PATH` to choose a persistent folder explicitly.
 
 ## Development
 
 ```bash
-python -m pip install -e .
+python -m pip install -e ".[dev]"
 mac-diagnostics-mcp        # runs the server from the checkout
 ```
 
@@ -242,6 +247,7 @@ Checks:
 bash -n mac_diagnostics_mcp/scripts/*.sh
 shellcheck --shell=bash mac_diagnostics_mcp/scripts/*.sh
 ruff check mac_diagnostics_mcp/ tests/
+ruff format --check mac_diagnostics_mcp/ tests/
 pytest
 ```
 
@@ -251,8 +257,7 @@ publishing, no tokens).
 
 ## Requirements
 
-- macOS and Bash
-- GNU `timeout` in `PATH` (e.g. Homebrew `coreutils`)
+- macOS and Bash (system `/bin/bash` 3.2+ works out of the box; timeouts fall back to `/usr/bin/perl` when GNU `timeout` is absent)
 - Standard macOS tools: `pmset`, `log`, `launchctl`, `system_profiler`, `ioreg`, `osascript`
 - Python ≥ 3.11 and `fastmcp` — MCP server only
 

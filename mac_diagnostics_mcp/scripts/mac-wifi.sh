@@ -1,22 +1,26 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=mac_diagnostics_mcp/scripts/lib-findings.sh
-source "$(dirname "$0")/lib-findings.sh"
+source "$SCRIPT_DIR/lib-findings.sh"
+# shellcheck source=mac_diagnostics_mcp/scripts/lib-common.sh
+source "$SCRIPT_DIR/lib-common.sh"
 
-# mac-wifi.sh — Wi-Fi link quality: power, SSID, RSSI, noise, SNR, channel,
-# transmit rate. Complements mac-network.sh (which tests connectivity, not
-# signal quality). All checks are cheap; findings parse only normalized
-# KEY: lines.
-
-STDOUT_MODE=0
-OUTDIR=""
+# mac-wifi.sh — Wi-Fi link quality: power, association, RSSI, noise, SNR,
+# channel, and transmit rate. Complements mac-network.sh (connectivity).
+#
+# Modern macOS (15+) redacts SSID in `networksetup -getairportnetwork` without
+# Location Services, falsely printing "You are not associated with an AirPort
+# network." even while connected. We therefore cross-check `ipconfig getsummary`
+# (`LinkStatusActive`) and `system_profiler SPAirPortDataType` (`Status:
+# Connected` + `Signal / Noise:`), which work reliably without Location Services.
 
 usage() {
   cat <<EOF
 mac-wifi.sh
 
-Wi-Fi link quality: power state, current network, signal (RSSI), noise,
+Wi-Fi link quality: power state, association state, signal (RSSI), noise,
 SNR, channel, and transmit rate.
 
 Usage:
@@ -38,126 +42,23 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# Resolve the output directory after arg parsing. With --stdout (i.e. when
-# the MCP server calls us) default to a temp dir — an agent calling these
-# tools repeatedly must not fill the user's Desktop with report folders.
-# An explicit --out always wins.
-if [[ -z "$OUTDIR" ]]; then
-  if [[ "$STDOUT_MODE" -eq 1 ]]; then
-    OUTDIR=$(mktemp -d "${TMPDIR:-/tmp}/mac-wifi.XXXXXX")
-  else
-    OUTDIR="$HOME/Desktop/mac-wifi-$(date +%Y%m%d-%H%M%S)"
-  fi
-fi
+emit_findings() {
+  local report_file="$1"
 
-mkdir -p "$OUTDIR"
-REPORT="$OUTDIR/report.txt"
-
-section() {
-  echo
-  echo "============================================================"
-  echo "$1"
-  echo "============================================================"
-}
-
-JOBS_DIR=$(mktemp -d "${TMPDIR:-/tmp}/mac-diag-jobs.XXXXXX")
-trap 'rm -rf "$JOBS_DIR"' EXIT
-JOB_FILES=()
-JOB_PIDS=()
-
-# Runs each check concurrently in the background instead of sequentially.
-run() {
-  local title="$1"
-  shift
-
-  local timeout_secs=20
-  case "$*" in
-    *system_profiler*) timeout_secs=45 ;;
-  esac
-
-  local outfile="$JOBS_DIR/${#JOB_FILES[@]}.txt"
-  JOB_FILES+=("$outfile")
-
-  echo "Running: $title" >&2
-  {
-    section "$title"
-    echo "\$ $*"
-    echo
-    timeout "$timeout_secs" "$@" 2>&1 | tail -n 400 || echo "Command timed out or failed: $*"
-  } > "$outfile" &
-  JOB_PIDS+=("$!")
-}
-
-collect_jobs() {
-  local pid
-  for pid in "${JOB_PIDS[@]}"; do
-    wait "$pid" 2>/dev/null || true
-  done
-  local f
-  for f in "${JOB_FILES[@]}"; do
-    cat "$f" >> "$REPORT"
-  done
-}
-
-echo "Writing report to: $REPORT" >&2
-
-{
-  echo "macOS Wi-Fi Quality Report"
-  echo "Generated: $(date)"
-  echo "Host: $(hostname)"
-  echo "User: $(whoami)"
-  echo
-  sw_vers
-} > "$REPORT"
-
-# Identify the Wi-Fi device and read link state. ipconfig getsummary gives
-# RSSI/noise/TxRate directly; redact the SSID to a yes/no presence — network
-# names are identifying and the findings do not need it.
-# shellcheck disable=SC2016
-run "Wi-Fi link state" \
-  bash -c '
-    dev=$(networksetup -listallhardwareports 2>/dev/null | awk "/Hardware Port: Wi-Fi/{getline; print \$2; exit}")
-    echo "WIFI_DEVICE: ${dev:-none}"
-    if [[ -n "$dev" ]]; then
-      power=$(networksetup -getairportpower "$dev" 2>/dev/null | grep -oE "(On|Off)" || echo unknown)
-      echo "WIFI_POWER: $power"
-      ssid=$(networksetup -getairportnetwork "$dev" 2>/dev/null || true)
-      case "$ssid" in
-        *"not associated"*|"") echo "ASSOCIATED: no" ;;
-        *) echo "ASSOCIATED: yes" ;;
-      esac
-      summary=$(ipconfig getsummary "$dev" 2>/dev/null || true)
-      rssi=$(echo "$summary" | grep -oE "RSSI : -?[0-9]+" | grep -oE "\-?[0-9]+" | head -1 || true)
-      noise=$(echo "$summary" | grep -oE "Noise : -?[0-9]+" | grep -oE "\-?[0-9]+" | head -1 || true)
-      tx=$(echo "$summary" | grep -oE "TxRate : [0-9]+" | grep -oE "[0-9]+" | head -1 || true)
-      ch=$(echo "$summary" | grep -oE "Channel : [0-9]+" | grep -oE "[0-9]+" | head -1 || true)
-      echo "RSSI_DBM: ${rssi:-unknown}"
-      echo "NOISE_DBM: ${noise:-unknown}"
-      echo "TXRATE_MBPS: ${tx:-unknown}"
-      echo "CHANNEL: ${ch:-unknown}"
-    fi
-  '
-
-# Rich detail for the prose report (full scan list, PHY mode, security).
-run "AirPort detail (system_profiler)" \
-  system_profiler SPAirPortDataType
-
-collect_jobs
-
-# Machine-readable findings, parsed only from the normalized KEY: lines.
-FINDINGS=$(
-  section "Machine-readable findings"
-
-  if grep -q '^WIFI_DEVICE: none' "$REPORT"; then
+  if grep -q '^WIFI_DEVICE: none' "$report_file"; then
     finding INFO wifi "no Wi-Fi hardware on this Mac"
-  elif grep -q '^WIFI_POWER: Off' "$REPORT"; then
+    return 0
+  elif grep -q '^WIFI_POWER: Off' "$report_file"; then
     finding INFO wifi "Wi-Fi is turned off"
-  elif grep -q '^ASSOCIATED: no' "$REPORT"; then
+    return 0
+  elif grep -q '^ASSOCIATED: no' "$report_file"; then
     finding WARN wifi "Wi-Fi is on but not associated with any network"
+    return 0
   fi
 
-  rssi=$(grep -oE '^RSSI_DBM: -?[0-9]+' "$REPORT" | grep -oE '\-?[0-9]+' | head -1 || true)
-  noise=$(grep -oE '^NOISE_DBM: -?[0-9]+' "$REPORT" | grep -oE '\-?[0-9]+' | head -1 || true)
+  local rssi noise snr
+  rssi=$(grep -oE '^RSSI_DBM: -?[0-9]+' "$report_file" | grep -oE '\-?[0-9]+$' | head -1 || true)
+  noise=$(grep -oE '^NOISE_DBM: -?[0-9]+' "$report_file" | grep -oE '\-?[0-9]+$' | head -1 || true)
 
   if [[ "$rssi" =~ ^-?[0-9]+$ ]]; then
     if (( rssi >= -60 )); then
@@ -169,7 +70,7 @@ FINDINGS=$(
     fi
   fi
 
-  if [[ "$rssi" =~ ^-?[0-9]+$ ]] && [[ "$noise" =~ ^-?[0-9]+$ ]]; then
+  if [[ "$rssi" =~ ^-?[0-9]+$ && "$noise" =~ ^-?[0-9]+$ ]]; then
     snr=$((rssi - noise))
     if (( snr < 15 )); then
       finding WARN wifi "low signal-to-noise ratio (${snr} dB) — interference is degrading the link"
@@ -177,28 +78,85 @@ FINDINGS=$(
       finding INFO wifi "signal-to-noise ratio is ${snr} dB"
     fi
   fi
-)
-printf '%s
-' "$FINDINGS" >> "$REPORT"
+}
 
-cat <<EOF | tee -a "$REPORT" >/dev/null
+print_interpretation() {
+  cat <<EOF
 
 ============================================================
 Suggested interpretation
 ============================================================
 
 1. RSSI: >= -60 dBm strong, -60..-70 fair, < -70 weak.
-2. SNR under ~20 dB means interference — change channel or band rather than
-   moving the Mac.
-3. This tool measures link quality. If the link is fine but the internet is
-   broken, investigate_network is the next step.
+2. SNR under ~15-20 dB means interference — switch band (5/6 GHz) or channel.
+3. If link quality is good here yet internet fails, run mac-network.sh next.
 
 EOF
+}
 
-if [[ "$STDOUT_MODE" -eq 1 ]]; then
-  cat "$REPORT"
-else
-  echo "Done."
-  echo "Report saved to:"
-  echo "$REPORT"
-fi
+check_findings_fixture
+init_report "mac-wifi" "macOS Wi-Fi Quality Report"
+
+# Collect SPAirPortDataType once and reuse it for both normalized metrics and
+# the prose report section.
+# shellcheck disable=SC2016
+run --timeout 45 "Wi-Fi link state and AirPort detail" \
+  bash -c '
+    dev=$(networksetup -listallhardwareports 2>/dev/null | awk "/Hardware Port: Wi-Fi/{getline; print \$2; exit}")
+    echo "WIFI_DEVICE: ${dev:-none}"
+    if [[ -z "$dev" ]]; then
+      exit 0
+    fi
+
+    power=$(networksetup -getairportpower "$dev" 2>/dev/null | grep -oE "(On|Off)" | head -1 || echo unknown)
+    summary=$(ipconfig getsummary "$dev" 2>/dev/null || true)
+    sp=$(system_profiler SPAirPortDataType 2>/dev/null || true)
+
+    if [[ "$power" == "unknown" ]]; then
+      if echo "$sp" | grep -q "Status: Off"; then power="Off"; fi
+      if echo "$sp" | grep -q "Status: Connected"; then power="On"; fi
+    fi
+    echo "WIFI_POWER: $power"
+
+    assoc="no"
+    if echo "$summary" | grep -qE "LinkStatusActive[[:space:]]*:[[:space:]]*TRUE"; then
+      assoc="yes"
+    elif echo "$sp" | grep -q "Status: Connected"; then
+      assoc="yes"
+    else
+      ssid_line=$(networksetup -getairportnetwork "$dev" 2>/dev/null || true)
+      case "$ssid_line" in
+        *"not associated"*|*"power is currently off"*|"") assoc="no" ;;
+        *) assoc="yes" ;;
+      esac
+    fi
+    echo "ASSOCIATED: $assoc"
+
+    rssi=$(echo "$summary" | grep -oE "RSSI[[:space:]]*:[[:space:]]*-?[0-9]+" | grep -oE "\-?[0-9]+$" | head -1 || true)
+    noise=$(echo "$summary" | grep -oE "Noise[[:space:]]*:[[:space:]]*-?[0-9]+" | grep -oE "\-?[0-9]+$" | head -1 || true)
+    tx=$(echo "$summary" | grep -oE "TxRate[[:space:]]*:[[:space:]]*[0-9]+" | grep -oE "[0-9]+$" | head -1 || true)
+    ch=$(echo "$summary" | grep -oE "Channel[[:space:]]*:[[:space:]]*[0-9]+" | grep -oE "[0-9]+$" | head -1 || true)
+
+    # Fallback to SPAirPortDataType ("Signal / Noise: -54 dBm / -90 dBm"),
+    # which works on macOS 15+ even when ipconfig omits RSSI/Noise.
+    if [[ -z "$rssi" || -z "$noise" ]]; then
+      sn_line=$(echo "$sp" | grep -E "Signal / Noise:" | head -1 || true)
+      if [[ -n "$sn_line" ]]; then
+        [[ -z "$rssi" ]] && rssi=$(echo "$sn_line" | grep -oE "\-?[0-9]+[[:space:]]*dBm" | head -1 | grep -oE "\-?[0-9]+" || true)
+        [[ -z "$noise" ]] && noise=$(echo "$sn_line" | grep -oE "\-?[0-9]+[[:space:]]*dBm" | tail -1 | grep -oE "\-?[0-9]+" || true)
+      fi
+    fi
+    [[ -z "$tx" ]] && tx=$(echo "$sp" | awk -F": " "/Transmit Rate:/ {gsub(/[^0-9]/, \"\", \$2); print \$2; exit}" || true)
+    [[ -z "$ch" ]] && ch=$(echo "$sp" | awk -F": " "/Channel:/ {print \$2; exit}" | grep -oE "^[0-9]+" || true)
+
+    echo "RSSI_DBM: ${rssi:-unknown}"
+    echo "NOISE_DBM: ${noise:-unknown}"
+    echo "TXRATE_MBPS: ${tx:-unknown}"
+    echo "CHANNEL: ${ch:-unknown}"
+    echo
+    echo "--- AirPort detail (system_profiler SPAirPortDataType) ---"
+    echo "$sp" | head -200
+  '
+
+collect_jobs
+finish_report

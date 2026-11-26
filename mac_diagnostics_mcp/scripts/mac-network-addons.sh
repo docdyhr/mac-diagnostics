@@ -1,37 +1,24 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=mac_diagnostics_mcp/scripts/lib-findings.sh
-source "$(dirname "$0")/lib-findings.sh"
+source "$SCRIPT_DIR/lib-findings.sh"
+# shellcheck source=mac_diagnostics_mcp/scripts/lib-common.sh
+source "$SCRIPT_DIR/lib-common.sh"
 
 # mac-network-addons.sh — third-party network/security tool integrations.
-#
-# Complements mac-network.sh (native macOS tools only). Every section
-# feature-detects its tool and degrades gracefully when it is absent:
-# nothing here requires the tools to be installed, and everything stays
-# read-only. Two deliberate limits:
-#
-#   - The Little Snitch CLI (`littlesnitch`) requires root. Rules, traffic
-#     logs, and preferences are therefore reported as root-gated with the
-#     exact sudo command for manual use — the script itself never sudo's.
-#   - KnockKnock's CLI scan requires Full Disk Access for the calling
-#     terminal and takes ~30s, so it only runs under --deep.
-#
-# Normalized KEY: value lines are emitted per check; the findings block
-# parses only those lines, never prose.
+# Complements mac-network.sh (native macOS tools only).
 
-STDOUT_MODE=0
 DEEP=0
-OUTDIR=""
 
 usage() {
   cat <<EOF
 mac-network-addons.sh
 
 Audit third-party network/security tools (Little Snitch, KnockKnock,
-Netiquette, LuLu, DNSMonitor, osquery, dnscrypt-proxy, ...): presence,
-versions, running state, and integration-relevant status such as Little
-Snitch's network and Endpoint Security (BPF) extensions. All checks are
+Netiquette, LuLu, DNSMonitor, Mac Monitor, eslogger, osquery, dnscrypt-proxy):
+presence, versions, running state, and extension status. All checks are
 read-only and feature-detected; absent tools are skipped explicitly.
 
 Usage:
@@ -42,10 +29,6 @@ Options:
   --stdout       Print report to stdout when done (used by MCP server)
   --deep         Also run expensive checks (KnockKnock scan, osquery)
   -h, --help     Show help
-
-Examples:
-  $0 --stdout
-  $0 --stdout --deep
 EOF
 }
 
@@ -59,89 +42,112 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# Resolve the output directory after arg parsing. With --stdout (i.e. when
-# the MCP server calls us) default to a temp dir — an agent calling these
-# tools repeatedly must not fill the user's Desktop with report folders.
-# An explicit --out always wins.
-if [[ -z "$OUTDIR" ]]; then
-  if [[ "$STDOUT_MODE" -eq 1 ]]; then
-    OUTDIR=$(mktemp -d "${TMPDIR:-/tmp}/mac-network-addons.XXXXXX")
-  else
-    OUTDIR="$HOME/Desktop/mac-network-addons-$(date +%Y%m%d-%H%M%S)"
+emit_findings() {
+  local report_file="$1"
+
+  local skipped_n
+  skipped_n=$(grep -c '^SKIPPED: ' "$report_file" || true)
+  if (( skipped_n > 0 )); then
+    finding INFO addons "${skipped_n} deep third-party scan(s) skipped — re-run with deep=true to force"
   fi
-fi
 
-mkdir -p "$OUTDIR"
-REPORT="$OUTDIR/report.txt"
+  local absent present_n
+  absent=$(grep '^ADDON: ' "$report_file" | grep ' ABSENT' | awk '{print $2}' | tr '\n' ' ' || true)
+  present_n=$(grep '^ADDON: ' "$report_file" | grep -c ' PRESENT ' || true)
+  if [[ -n "${absent// /}" ]]; then
+    finding INFO addons "${present_n} third-party tool(s) present; not installed: ${absent% }"
+  else
+    finding INFO addons "${present_n} third-party tool(s) present; none missing"
+  fi
 
-section() {
-  echo
-  echo "============================================================"
-  echo "$1"
-  echo "============================================================"
+  if grep -q '^LS_PRESENT: yes' "$report_file"; then
+    local v nproc
+    v=$(grep -oE '^LS_VERSION: .+' "$report_file" | head -1 | cut -d' ' -f2- || true)
+    finding INFO addons "Little Snitch ${v:-unknown} installed"
+
+    nproc=$(grep -oE '^LS_PROCESSES: [0-9]+' "$report_file" | head -1 | cut -d' ' -f2 || true)
+    if [[ "$nproc" == "0" ]]; then
+      finding WARN addons "Little Snitch is installed but no Little Snitch processes are running"
+    fi
+
+    if grep -q '^LS_EXT_NETWORK: activated' "$report_file"; then
+      finding INFO network "Little Snitch network extension is active — outbound filtering in place"
+    elif grep -q '^LS_EXT_NETWORK:' "$report_file"; then
+      finding WARN network "Little Snitch network extension is NOT active — the outbound firewall is not filtering"
+    fi
+
+    if grep -q '^LS_EXT_ENDPOINTSEC: activated' "$report_file"; then
+      finding INFO security "Little Snitch Endpoint Security extension active — /dev/bpf packet injection is controlled"
+    else
+      finding INFO security "Little Snitch Endpoint Security extension not active — optional hardening: Little Snitch > Settings > Advanced > Install System Extension"
+    fi
+
+    if grep -q '^LS_CLI: root-required' "$report_file"; then
+      finding INFO addons "Little Snitch rules/traffic-log export is root-gated — run manually: sudo littlesnitch export-model ~/ls-model.json"
+    fi
+  fi
+
+  if grep -q '^KK_SCAN: fda-required' "$report_file"; then
+    finding INFO addons "KnockKnock scan skipped — grant Full Disk Access to the terminal running it"
+  elif grep -q '^KK_SCAN: ok' "$report_file"; then
+    local items
+    items=$(grep -oE '^KK_ITEMS: [0-9]+' "$report_file" | head -1 | cut -d' ' -f2 || true)
+    finding INFO startup "KnockKnock scan completed — ${items:-?} persistence item(s) enumerated (review report for unsigned entries)"
+  fi
+
+  if grep -q '^MM_PRESENT: yes' "$report_file"; then
+    if grep -q '^MM_EXT: activated' "$report_file"; then
+      finding INFO security "Mac Monitor Endpoint Security extension active — live ES telemetry available"
+    else
+      finding WARN security "Mac Monitor is installed but its Security Extension is not active — open Mac Monitor and allow the extension"
+    fi
+  fi
+
+  if grep -q '^ESLOGGER: present' "$report_file"; then
+    local ev
+    ev=$(grep -oE '^ESLOGGER_EVENTS: [0-9]+' "$report_file" | head -1 | cut -d' ' -f2 || true)
+    finding INFO addons "Apple eslogger available (${ev:-?} ES event types) — capture needs sudo: sudo eslogger exec | head -50"
+  fi
+
+  if grep -q '^DNSCRYPT_LOCAL: listening' "$report_file"; then
+    finding INFO dns "dnscrypt-proxy is answering on 127.0.0.1:53"
+  elif grep -q '^DNSCRYPT_PRESENT: yes' "$report_file"; then
+    finding INFO dns "dnscrypt-proxy installed but not answering on 127.0.0.1:53"
+  fi
+
+  local dnscrypt_on=0 ls_on=0
+  grep -q '^DNSCRYPT_LOCAL: listening' "$report_file" && dnscrypt_on=1
+  grep -q '^LS_EXT_NETWORK: activated' "$report_file" && ls_on=1
+  if (( dnscrypt_on == 1 && ls_on == 1 )); then
+    finding WARN dns "dnscrypt-proxy AND Little Snitch are both active — if Little Snitch DNS Encryption is also enabled, keep only one DNS encryption path"
+  fi
 }
 
-JOBS_DIR=$(mktemp -d "${TMPDIR:-/tmp}/mac-diag-jobs.XXXXXX")
-trap 'rm -rf "$JOBS_DIR"' EXIT
-JOB_FILES=()
-JOB_PIDS=()
+print_interpretation() {
+  cat <<EOF
 
-# Runs each check concurrently. The KnockKnock scan (--deep only) gets a
-# larger budget; everything else is sub-second to a few seconds.
-run() {
-  local title="$1"
-  shift
+============================================================
+Suggested interpretation
+============================================================
 
-  local timeout_secs=20
-  case "$*" in
-    *KnockKnock*whosthere*) timeout_secs=75 ;;
-  esac
+1. Little Snitch deep data (rules, traffic log, preferences) is root-only:
+     sudo littlesnitch export-model ~/ls-model.json
+     sudo littlesnitch log-traffic
+2. Keep at most ONE DNS encryption path active at a time (Little Snitch DNS
+   Encryption, a DNS configuration profile, or dnscrypt-proxy).
+3. Live Endpoint Security telemetry (root-only):
+     sudo eslogger exec | head -50
 
-  local outfile="$JOBS_DIR/${#JOB_FILES[@]}.txt"
-  JOB_FILES+=("$outfile")
-
-  echo "Running: $title" >&2
-  {
-    section "$title"
-    echo "\$ $*"
-    echo
-    timeout "$timeout_secs" "$@" 2>&1 | tail -n 400 || echo "Command timed out or failed: $*"
-  } > "$outfile" &
-  JOB_PIDS+=("$!")
+EOF
 }
 
-collect_jobs() {
-  local pid
-  for pid in "${JOB_PIDS[@]}"; do
-    wait "$pid" 2>/dev/null || true
-  done
-  local f
-  for f in "${JOB_FILES[@]}"; do
-    cat "$f" >> "$REPORT"
-  done
-}
+check_findings_fixture
+init_report "mac-network-addons" "macOS Third-Party Network/Security Add-ons Report"
 
-app_version() {
-  defaults read "$1/Contents/Info" CFBundleShortVersionString 2>/dev/null || echo unknown
-}
-
-echo "Writing report to: $REPORT" >&2
-
-{
-  echo "macOS Third-Party Network/Security Add-ons Report"
-  echo "Generated: $(date)"
-  echo "Host: $(hostname)"
-  echo "User: $(whoami)"
-  echo
-  sw_vers
-} > "$REPORT"
-
-# --- Tool inventory -------------------------------------------------------
-# ADDON: <key> PRESENT <version> | ADDON: <key> ABSENT
 # shellcheck disable=SC2016
 run "Third-party tool inventory" \
   bash -c '
-    check_app() { # $1 key, $2 app path
+    check_app() {
       if [[ -d "$2" ]]; then
         v=$(defaults read "$2/Contents/Info" CFBundleShortVersionString 2>/dev/null || echo unknown)
         echo "ADDON: $1 PRESENT $v"
@@ -149,7 +155,7 @@ run "Third-party tool inventory" \
         echo "ADDON: $1 ABSENT"
       fi
     }
-    check_bin() { # $1 key, $2 command
+    check_bin() {
       if command -v "$2" >/dev/null 2>&1; then
         echo "ADDON: $1 PRESENT $(command -v "$2")"
       else
@@ -172,9 +178,6 @@ run "Third-party tool inventory" \
     check_bin mitmproxy mitmproxy
   '
 
-# --- Little Snitch status -------------------------------------------------
-# Everything user-readable without root: app version, daemon running,
-# network/endpoint-security extension states. The CLI itself is root-only.
 # shellcheck disable=SC2016
 run "Little Snitch status" \
   bash -c '
@@ -214,12 +217,6 @@ run "Little Snitch status" \
     fi
   '
 
-# --- Endpoint Security monitors (Mac Monitor / eslogger) -------------------
-# Mac Monitor streams Endpoint Security events (process, file, XPC, ...) via
-# its own system extension; `macmonitor status` is user-readable without
-# sudo (streaming needs root). eslogger is Apple's built-in ES event dumper
-# (/usr/bin/eslogger, macOS 13+); --list-events works unprivileged, capture
-# needs root — like the Little Snitch CLI, we only point at it.
 # shellcheck disable=SC2016
 run "Endpoint Security monitors (Mac Monitor / eslogger)" \
   bash -c '
@@ -250,10 +247,9 @@ run "Endpoint Security monitors (Mac Monitor / eslogger)" \
     fi
   '
 
-# --- KnockKnock (--deep only) ---------------------------------------------
 if [[ "$DEEP" -eq 1 ]]; then
   # shellcheck disable=SC2016
-  run "KnockKnock persistence scan" \
+  run --timeout 75 "KnockKnock persistence scan" \
     bash -c '
       KK=/Applications/KnockKnock.app/Contents/MacOS/KnockKnock
       if [[ ! -x "$KK" ]]; then
@@ -277,7 +273,6 @@ else
   skip_check "KnockKnock persistence scan (third-party, ~30s, needs Full Disk Access)"
 fi
 
-# --- dnscrypt-proxy --------------------------------------------------------
 # shellcheck disable=SC2016
 run "dnscrypt-proxy status" \
   bash -c '
@@ -295,7 +290,6 @@ run "dnscrypt-proxy status" \
     fi
   '
 
-# --- osquery (--deep only) -------------------------------------------------
 if [[ "$DEEP" -eq 1 ]]; then
   # shellcheck disable=SC2016
   run "osquery resolver/socket snapshot" \
@@ -312,129 +306,5 @@ else
 fi
 
 collect_jobs
-
-# Skipped checks (deep-gated) are part of the report, never silent.
 print_skipped_checks >> "$REPORT"
-
-# Machine-readable findings, parsed only from the normalized KEY: lines.
-FINDINGS=$(
-  section "Machine-readable findings"
-
-  # Inventory summary.
-  absent=$(grep '^ADDON: ' "$REPORT" | grep ' ABSENT' | awk '{print $2}' | tr '\n' ' ' || true)
-  present_n=$(grep '^ADDON: ' "$REPORT" | grep -c ' PRESENT ' || true)
-  if [[ -n "${absent// /}" ]]; then
-    finding INFO addons "${present_n} third-party tool(s) present; not installed: ${absent% }"
-  else
-    finding INFO addons "${present_n} third-party tool(s) present; none missing"
-  fi
-
-  # Little Snitch.
-  if grep -q '^LS_PRESENT: yes' "$REPORT"; then
-    v=$(grep -oE '^LS_VERSION: .+' "$REPORT" | head -1 | cut -d' ' -f2- || true)
-    finding INFO addons "Little Snitch ${v:-unknown} installed"
-
-    nproc=$(grep -oE '^LS_PROCESSES: [0-9]+' "$REPORT" | head -1 | cut -d' ' -f2 || true)
-    if [[ "$nproc" == "0" ]]; then
-      finding WARN addons "Little Snitch is installed but no Little Snitch processes are running"
-    fi
-
-    if grep -q '^LS_EXT_NETWORK: activated' "$REPORT"; then
-      finding INFO network "Little Snitch network extension is active — outbound filtering in place"
-    elif grep -q '^LS_EXT_NETWORK:' "$REPORT"; then
-      finding WARN network "Little Snitch network extension is NOT active — the outbound firewall is not filtering"
-    fi
-
-    if grep -q '^LS_EXT_ENDPOINTSEC: activated' "$REPORT"; then
-      finding INFO security "Little Snitch Endpoint Security extension active — /dev/bpf packet injection is controlled (packets injected via BPF would otherwise bypass the firewall)"
-    else
-      finding INFO security "Little Snitch Endpoint Security extension not active — a privileged process could inject packets via /dev/bpf undetected (optional hardening: Little Snitch > Settings > Advanced > Install System Extension)"
-    fi
-
-    if grep -q '^LS_CLI: root-required' "$REPORT"; then
-      finding INFO addons "Little Snitch rules/traffic-log export is root-gated — run manually: sudo littlesnitch export-model ~/ls-model.json"
-    fi
-  fi
-
-  # KnockKnock.
-  if grep -q '^KK_SCAN: fda-required' "$REPORT"; then
-    finding INFO addons "KnockKnock scan skipped — grant Full Disk Access to the terminal running it"
-  elif grep -q '^KK_SCAN: ok' "$REPORT"; then
-    items=$(grep -oE '^KK_ITEMS: [0-9]+' "$REPORT" | head -1 | cut -d' ' -f2 || true)
-    finding INFO startup "KnockKnock scan completed — ${items:-?} persistence item(s) enumerated (review report for unsigned entries)"
-  fi
-
-  # Endpoint Security monitors.
-  if grep -q '^MM_PRESENT: yes' "$REPORT"; then
-    if grep -q '^MM_EXT: activated' "$REPORT"; then
-      finding INFO security "Mac Monitor Endpoint Security extension active — live ES telemetry (process/file/XPC events) available"
-    else
-      finding WARN security "Mac Monitor is installed but its Security Extension is not active — no ES telemetry (open Mac Monitor and allow the extension, grant Full Disk Access)"
-    fi
-  fi
-  if grep -q '^ESLOGGER: present' "$REPORT"; then
-    ev=$(grep -oE '^ESLOGGER_EVENTS: [0-9]+' "$REPORT" | head -1 | cut -d' ' -f2 || true)
-    finding INFO addons "Apple eslogger available (${ev:-?} ES event types) — capture needs sudo: sudo eslogger exec | head -50 (or bounded: sudo macmonitor stream exec --for 30s)"
-  fi
-
-  # dnscrypt-proxy.
-  if grep -q '^DNSCRYPT_LOCAL: listening' "$REPORT"; then
-    finding INFO dns "dnscrypt-proxy is answering on 127.0.0.1:53"
-  elif grep -q '^DNSCRYPT_PRESENT: yes' "$REPORT"; then
-    finding INFO dns "dnscrypt-proxy installed but not answering on 127.0.0.1:53"
-  fi
-
-  # DNS-encryption path conflicts: more than one active path means they
-  # silently bypass each other (per DNS security references).
-  dnscrypt_on=0; ls_on=0
-  grep -q '^DNSCRYPT_LOCAL: listening' "$REPORT" && dnscrypt_on=1
-  grep -q '^LS_EXT_NETWORK: activated' "$REPORT" && ls_on=1
-  if (( dnscrypt_on == 1 && ls_on == 1 )); then
-    finding WARN dns "dnscrypt-proxy AND Little Snitch are both active — if Little Snitch DNS Encryption is also enabled, the two DNS proxies fight and one silently bypasses the other; keep exactly one DNS encryption path"
-  fi
-)
-printf '%s
-' "$FINDINGS" >> "$REPORT"
-
-cat <<EOF | tee -a "$REPORT" >/dev/null
-
-============================================================
-Suggested interpretation
-============================================================
-
-1. This script never requires the third-party tools and never uses sudo.
-   Absent tools are listed in the inventory; every gap is explicit.
-
-2. Little Snitch deep data (rules, traffic log, preferences) is root-only:
-     sudo littlesnitch export-model ~/ls-model.json   # full JSON backup
-     sudo littlesnitch log-traffic                    # recent connections
-     sudo littlesnitch list-preferences               # incl. DNS encryption
-   DNS Encryption status: Little Snitch > Settings > DNS Encryption.
-
-3. Endpoint Security (BPF): without it, a privileged process can open
-   /dev/bpf and inject packets directly at the interface, bypassing ALL
-   on-device firewalls. Install via Little Snitch > Settings > Advanced >
-   Install System Extension (requires Full Disk Access grant).
-
-4. KnockKnock: re-run manually with Full Disk Access for a full
-   persistence audit beyond LaunchAgents/Daemons:
-     /Applications/KnockKnock.app/Contents/MacOS/KnockKnock -whosthere -pretty -skipVT
-
-5. Only ONE DNS encryption path should be active at a time (Little Snitch
-   DNS Encryption, an encrypted-DNS profile, or dnscrypt-proxy) — they
-   intercept the same port-53 traffic and silently bypass each other.
-
-6. Live event telemetry (a different layer from these snapshots):
-     sudo eslogger exec | head -50              # Apple's built-in ES dumper
-     sudo macmonitor stream exec --for 30s      # bounded Mac Monitor capture
-   macmonitor status works without sudo and reports extension/capture state.
-
-EOF
-
-if [[ "$STDOUT_MODE" -eq 1 ]]; then
-  cat "$REPORT"
-else
-  echo "Done."
-  echo "Report saved to:"
-  echo "$REPORT"
-fi
+finish_report

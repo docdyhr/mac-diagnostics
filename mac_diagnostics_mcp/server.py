@@ -2,20 +2,27 @@ import os
 
 from fastmcp import FastMCP
 
-from mac_diagnostics_mcp.runner import run_diagnostic_structured
-from mac_diagnostics_mcp.triage import triage_plan
+from mac_diagnostics_mcp.runner import (
+    MUTATION_TIMEOUT_SECS,
+    SCRIPT_TIMEOUT_SECS,
+    DiagnosticResult,
+    run_diagnostic_structured,
+)
+from mac_diagnostics_mcp.triage import TriageResult, triage_plan
 
 mcp = FastMCP(
     "mac-diagnostics",
     instructions=(
         "Run macOS diagnostic scripts. Each tool returns a structured result: "
         "check `status` and `findings` first (deterministic, machine-readable); "
-        "the full prose `report` is included for details. Start with "
-        "quick_health_check for an overview, then call focused tools. "
-        "Every read-only tool accepts compare_last=True to diff its findings "
-        "against the previous run with the same parameters; a `delta` key is "
-        "added to the result when a baseline exists. "
-        "All tools are read-only except update_node_packages with apply=True."
+        "the full prose `report` is included for details (pass include_report=False "
+        "during multi-tool sweeps to save context tokens, then re-run specific "
+        "tools with include_report=True if prose detail is needed). Start with "
+        "quick_health_check for an overview, or triage for plain-language symptoms. "
+        "Every read-only diagnostic tool accepts compare_last=True to diff its "
+        "findings against the previous run with the same parameters; a `delta` "
+        "key is added when a baseline exists. All tools are read-only except "
+        "update_node_packages with apply=True."
     ),
 )
 
@@ -42,14 +49,14 @@ ALLOW_MUTATIONS_ENV = "MAC_DIAG_ALLOW_MUTATIONS"
 
 
 @mcp.tool(annotations=READ_ONLY)
-def triage(symptom: str) -> dict:
+def triage(symptom: str) -> TriageResult:
     """Map a symptom description to an ordered diagnostic tool plan.
 
-    Deterministic keyword routing ("slow", "battery", "sleep", "crash",
-    "disk", "network", "security", "startup", ...) to the right sequence of
-    tools. Call this first when the user describes a complaint in plain
-    language, then follow the plan; stop when a finding explains the symptom.
-    Runs nothing itself — it only returns the plan.
+    Deterministic word-boundary keyword routing ("slow", "battery", "sleep",
+    "crash", "disk", "network", "security", "startup", ...) to the right
+    sequence of tools. Call this first when the user describes a complaint in
+    plain language, then follow the plan; stop when a finding explains the
+    symptom. Runs nothing itself — it only returns the plan.
 
     Args:
         symptom: The user's complaint in their own words, e.g. "battery
@@ -59,15 +66,23 @@ def triage(symptom: str) -> dict:
 
 
 @mcp.tool(annotations=READ_ONLY)
-def quick_health_check(compare_last: bool = False) -> dict:
+def quick_health_check(
+    compare_last: bool = False, include_report: bool = True
+) -> DiagnosticResult:
     """Fast macOS health snapshot (CPU, memory, disk, network, sleep, battery).
 
     Completes in under 30 seconds. Run this first to find which area needs deeper
     investigation.
-    Set compare_last=True to diff findings against the previous run
-    with the same parameters.
+
+    Args:
+        compare_last: Diff findings against the previous run with the same parameters
+        include_report: Include the full prose report (set False for low-token sweeps)
     """
-    return run_diagnostic_structured("mac-quick-health.sh", compare_last=compare_last)
+    return run_diagnostic_structured(
+        "mac-quick-health.sh",
+        compare_last=compare_last,
+        include_report=include_report,
+    )
 
 
 @mcp.tool(annotations=READ_ONLY)
@@ -77,7 +92,8 @@ def investigate_sleep(
     verbose: bool = False,
     deep: bool = False,
     compare_last: bool = False,
-) -> dict:
+    include_report: bool = True,
+) -> DiagnosticResult:
     """Investigate why macOS did not sleep or is waking unexpectedly.
     Checks pmset assertions, power settings, wake reasons, and sleep-blocking processes.
 
@@ -91,6 +107,7 @@ def investigate_sleep(
         verbose: Include full pmset log (much larger output)
         deep: Force the expensive unified-log checks even without a trigger
         compare_last: Diff findings against the previous run with the same parameters
+        include_report: Include the full prose report (set False for low-token sweeps)
     """
     return run_diagnostic_structured(
         "mac-sleep-investigate.sh",
@@ -99,13 +116,17 @@ def investigate_sleep(
         verbose=verbose,
         deep=deep,
         compare_last=compare_last,
+        include_report=include_report,
     )
 
 
 @mcp.tool(annotations=READ_ONLY)
 def investigate_cpu_memory(
-    since: str = "1h", deep: bool = False, compare_last: bool = False
-) -> dict:
+    since: str = "1h",
+    deep: bool = False,
+    compare_last: bool = False,
+    include_report: bool = True,
+) -> DiagnosticResult:
     """Diagnose high CPU usage, memory pressure, and swap activity.
     Collects top processes, vm_stat, memory pressure level, and thermal throttling
     events.
@@ -118,28 +139,43 @@ def investigate_cpu_memory(
         since: How far back to check unified log — e.g. "1h", "2h"
         deep: Force the expensive unified-log checks even without a trigger
         compare_last: Diff findings against the previous run with the same parameters
+        include_report: Include the full prose report (set False for low-token sweeps)
     """
     return run_diagnostic_structured(
-        "mac-cpu-memory.sh", since=since, deep=deep, compare_last=compare_last
+        "mac-cpu-memory.sh",
+        since=since,
+        deep=deep,
+        compare_last=compare_last,
+        include_report=include_report,
     )
 
 
 @mcp.tool(annotations=READ_ONLY)
-def investigate_disk(verbose: bool = False, compare_last: bool = False) -> dict:
+def investigate_disk(
+    verbose: bool = False,
+    compare_last: bool = False,
+    include_report: bool = True,
+) -> DiagnosticResult:
     """Check disk health (SMART status), free space, storage breakdown, and Time Machine
     state.
 
     Args:
         verbose: Include detailed per-partition info for every disk node
         compare_last: Diff findings against the previous run with the same parameters
+        include_report: Include the full prose report (set False for low-token sweeps)
     """
     return run_diagnostic_structured(
-        "mac-disk-health.sh", verbose=verbose, compare_last=compare_last
+        "mac-disk-health.sh",
+        verbose=verbose,
+        compare_last=compare_last,
+        include_report=include_report,
     )
 
 
 @mcp.tool(annotations=READ_ONLY)
-def investigate_network(compare_last: bool = False) -> dict:
+def investigate_network(
+    compare_last: bool = False, include_report: bool = True
+) -> DiagnosticResult:
     """Test network connectivity, DNS resolution, routing, and interface configuration.
     Runs ping tests, nslookup, and an HTTP latency check to apple.com, plus
     native DNS-tamper checks: cross-resolver answer comparison (default
@@ -148,13 +184,25 @@ def investigate_network(compare_last: bool = False) -> dict:
     configuration profiles, ARP duplicate-MAC and gateway identity, and
     process-attributed connections (lsof). Native macOS tools only;
     third-party integrations (Little Snitch, KnockKnock) live in
-    check_network_addons. Set compare_last=True to diff findings against
-    the previous run with the same parameters."""
-    return run_diagnostic_structured("mac-network.sh", compare_last=compare_last)
+    check_network_addons.
+
+    Args:
+        compare_last: Diff findings against the previous run with the same parameters
+        include_report: Include the full prose report (set False for low-token sweeps)
+    """
+    return run_diagnostic_structured(
+        "mac-network.sh",
+        compare_last=compare_last,
+        include_report=include_report,
+    )
 
 
 @mcp.tool(annotations=READ_ONLY)
-def check_network_addons(deep: bool = False, compare_last: bool = False) -> dict:
+def check_network_addons(
+    deep: bool = False,
+    compare_last: bool = False,
+    include_report: bool = True,
+) -> DiagnosticResult:
     """Audit third-party network/security tool integrations (Little Snitch,
     KnockKnock, Netiquette, LuLu, DNSMonitor, Mac Monitor, eslogger,
     osquery, dnscrypt-proxy). Reports presence, versions, running state,
@@ -166,18 +214,28 @@ def check_network_addons(deep: bool = False, compare_last: bool = False) -> dict
     log, eslogger/macmonitor capture) is reported with the manual sudo
     command instead. The KnockKnock persistence scan (~30s, needs Full
     Disk Access) and the osquery snapshot only run with deep=True. Use
-    investigate_network for native macOS network checks. Set
-    compare_last=True to diff findings against the previous run with the
-    same parameters."""
+    investigate_network for native macOS network checks.
+
+    Args:
+        deep: Also run KnockKnock persistence scan and osquery snapshot
+        compare_last: Diff findings against the previous run with the same parameters
+        include_report: Include the full prose report (set False for low-token sweeps)
+    """
     return run_diagnostic_structured(
-        "mac-network-addons.sh", deep=deep, compare_last=compare_last
+        "mac-network-addons.sh",
+        deep=deep,
+        compare_last=compare_last,
+        include_report=include_report,
     )
 
 
 @mcp.tool(annotations=READ_ONLY)
 def investigate_crashes(
-    since: str = "24h", deep: bool = False, compare_last: bool = False
-) -> dict:
+    since: str = "24h",
+    deep: bool = False,
+    compare_last: bool = False,
+    include_report: bool = True,
+) -> DiagnosticResult:
     """Collect recent app crash logs, system panics, OOM kills, and watchdog
     terminations, plus crash/hang trend analysis over the since window.
 
@@ -193,97 +251,153 @@ def investigate_crashes(
         since: How far back to look — e.g. "24h", "48h", "2026-05-21 10:00"
         deep: Force the expensive unified-log checks even without a trigger
         compare_last: Diff findings against the previous run with the same parameters
+        include_report: Include the full prose report (set False for low-token sweeps)
     """
     return run_diagnostic_structured(
-        "mac-crashes.sh", since=since, deep=deep, compare_last=compare_last
+        "mac-crashes.sh",
+        since=since,
+        deep=deep,
+        compare_last=compare_last,
+        include_report=include_report,
     )
 
 
 @mcp.tool(annotations=READ_ONLY)
-def investigate_battery(compare_last: bool = False) -> dict:
+def investigate_battery(
+    compare_last: bool = False, include_report: bool = True
+) -> DiagnosticResult:
     """Check battery health, cycle count, current charge state, and charging history.
-    MacBook only — returns minimal output on desktop Macs.
-    Set compare_last=True to diff findings against the previous run
-    with the same parameters."""
-    return run_diagnostic_structured("mac-battery.sh", compare_last=compare_last)
+    Reports desktop-Mac status explicitly when no battery is present.
+
+    Args:
+        compare_last: Diff findings against the previous run with the same parameters
+        include_report: Include the full prose report (set False for low-token sweeps)
+    """
+    return run_diagnostic_structured(
+        "mac-battery.sh",
+        compare_last=compare_last,
+        include_report=include_report,
+    )
 
 
 @mcp.tool(annotations=READ_ONLY)
-def investigate_startup_items(assess: bool = True, compare_last: bool = False) -> dict:
+def investigate_startup_items(
+    assess: bool = True,
+    compare_last: bool = False,
+    include_report: bool = True,
+) -> DiagnosticResult:
     """List all launch agents, launch daemons, and login items.
     Identifies third-party services loaded at startup that may affect performance or
     privacy.
 
     Args:
-        assess: Also spot-check third-party persistence items for unsigned
-            binaries and temp-path programs (default: True). Set False for a
-            faster, inventory-only listing.
+        assess: Also spot-check third-party persistence items for unsigned/ad-hoc
+            binaries, interpreter-wrapped payloads, and temp-path programs
+            (default: True). Set False for a faster, inventory-only listing.
         compare_last: Diff findings against the previous run with the same parameters
+        include_report: Include the full prose report (set False for low-token sweeps)
     """
     return run_diagnostic_structured(
-        "mac-startup-items.sh", assess=assess, compare_last=compare_last
+        "mac-startup-items.sh",
+        assess=assess,
+        compare_last=compare_last,
+        include_report=include_report,
     )
 
 
 @mcp.tool(annotations=READ_ONLY)
-def security_audit(compare_last: bool = False) -> dict:
+def security_audit(
+    compare_last: bool = False, include_report: bool = True
+) -> DiagnosticResult:
     """Audit macOS security posture — read-only snapshot of built-in controls.
 
     Checks FileVault, SIP, Gatekeeper, XProtect version, application firewall
-    (state/stealth), sharing services via listening TCP ports (SSH, VNC, ARD,
-    AFP), account hygiene (automatic login, guest account, screensaver
-    password, admin users), and spot-checks third-party persistence items for
-    unsigned binaries and temp-path programs. Not a malware scanner — a
-    baseline-controls audit. Follow up startup warnings with
-    investigate_startup_items.
-    Set compare_last=True to diff findings against the previous run
-    with the same parameters.
+    (state/stealth), sharing services via system-wide listening TCP ports (SSH,
+    VNC, ARD, SMB, AFP, plus wildcard listeners), account hygiene (automatic
+    login, guest account, screensaver password, admin users), and spot-checks
+    third-party persistence items for unsigned/ad-hoc binaries, interpreter
+    wrappers, and temp-path programs. Not a malware scanner — a baseline-controls
+    audit. Follow up startup warnings with investigate_startup_items.
+
+    Args:
+        compare_last: Diff findings against the previous run with the same parameters
+        include_report: Include the full prose report (set False for low-token sweeps)
     """
-    return run_diagnostic_structured("mac-security.sh", compare_last=compare_last)
+    return run_diagnostic_structured(
+        "mac-security.sh",
+        compare_last=compare_last,
+        include_report=include_report,
+    )
 
 
 @mcp.tool(annotations=READ_ONLY)
-def backup_audit(compare_last: bool = False) -> dict:
+def backup_audit(
+    compare_last: bool = False, include_report: bool = True
+) -> DiagnosticResult:
     """Audit Time Machine backup health.
 
     Checks destination configured (CRIT if none), automatic backups enabled,
     last successful backup age (WARN >3 days, CRIT >7 days), whether a backup
     is running now, and local snapshot usage.
-    Set compare_last=True to diff findings against the previous run
-    with the same parameters.
+
+    Args:
+        compare_last: Diff findings against the previous run with the same parameters
+        include_report: Include the full prose report (set False for low-token sweeps)
     """
-    return run_diagnostic_structured("mac-backup.sh", compare_last=compare_last)
+    return run_diagnostic_structured(
+        "mac-backup.sh",
+        compare_last=compare_last,
+        include_report=include_report,
+    )
 
 
 @mcp.tool(annotations=READ_ONLY)
-def storage_breakdown(compare_last: bool = False) -> dict:
+def storage_breakdown(
+    compare_last: bool = False, include_report: bool = True
+) -> DiagnosticResult:
     """Break down what is consuming the boot volume.
 
     Overall usage, purgeable space, local Time Machine snapshots, and the
     size of the usual heavyweight directories (Xcode DerivedData,
     CoreSimulator, Containers, Docker, iOS backups, Downloads, caches).
     Follow-up for "the disk is full — of what?" after investigate_disk.
-    Set compare_last=True to diff findings against the previous run
-    with the same parameters.
+
+    Args:
+        compare_last: Diff findings against the previous run with the same parameters
+        include_report: Include the full prose report (set False for low-token sweeps)
     """
-    return run_diagnostic_structured("mac-storage.sh", compare_last=compare_last)
+    return run_diagnostic_structured(
+        "mac-storage.sh",
+        compare_last=compare_last,
+        include_report=include_report,
+    )
 
 
 @mcp.tool(annotations=READ_ONLY)
-def wifi_quality(compare_last: bool = False) -> dict:
+def wifi_quality(
+    compare_last: bool = False, include_report: bool = True
+) -> DiagnosticResult:
     """Measure Wi-Fi link quality: RSSI, noise, SNR, channel, transmit rate.
 
     Complements investigate_network (which tests connectivity, not signal
     quality). RSSI >= -60 dBm is strong, < -70 is weak; SNR < 15 dB means
     interference. The SSID is not reported — network names are identifying.
-    Set compare_last=True to diff findings against the previous run
-    with the same parameters.
+
+    Args:
+        compare_last: Diff findings against the previous run with the same parameters
+        include_report: Include the full prose report (set False for low-token sweeps)
     """
-    return run_diagnostic_structured("mac-wifi.sh", compare_last=compare_last)
+    return run_diagnostic_structured(
+        "mac-wifi.sh",
+        compare_last=compare_last,
+        include_report=include_report,
+    )
 
 
 @mcp.tool(annotations=READ_ONLY)
-def check_software_updates(compare_last: bool = False) -> dict:
+def check_software_updates(
+    compare_last: bool = False, include_report: bool = True
+) -> DiagnosticResult:
     """Check macOS software-update status: pending updates and auto-update settings.
 
     Runs softwareupdate -l (can take up to a minute — it contacts Apple's
@@ -291,43 +405,69 @@ def check_software_updates(compare_last: bool = False) -> dict:
     definition age. Pending updates with Security/Safari in the label are
     CRIT, other pending updates WARN. Also warns when automatic checking or
     critical-update installation is disabled, or XProtect is >14 days old.
-    Never installs anything. Set compare_last=True to diff findings against
-    the previous run with the same parameters.
+    Never installs anything.
+
+    Args:
+        compare_last: Diff findings against the previous run with the same parameters
+        include_report: Include the full prose report (set False for low-token sweeps)
     """
     return run_diagnostic_structured(
-        "mac-software-update.sh", compare_last=compare_last
+        "mac-software-update.sh",
+        compare_last=compare_last,
+        include_report=include_report,
     )
 
 
 @mcp.tool(annotations=READ_ONLY)
-def list_mcp_servers(compare_last: bool = False) -> dict:
+def list_mcp_servers(
+    compare_last: bool = False, include_report: bool = True
+) -> DiagnosticResult:
     """Audit MCP server configs across AI clients.
 
     Deep-audits Claude Desktop (claude_desktop_config.json): name, type
     (python-venv / npx / uvx / docker / ssh), command, args, and whether key
     paths exist on disk. Also detects server configs for Claude Code, Cursor,
     VS Code, and Windsurf. Env var NAMES are shown — values are redacted.
-    Set compare_last=True to diff findings against the previous run
-    with the same parameters.
+
+    Args:
+        compare_last: Diff findings against the previous run with the same parameters
+        include_report: Include the full prose report (set False for low-token sweeps)
     """
-    return run_diagnostic_structured("mac-mcp-servers.sh", compare_last=compare_last)
+    return run_diagnostic_structured(
+        "mac-mcp-servers.sh",
+        compare_last=compare_last,
+        include_report=include_report,
+    )
 
 
 @mcp.tool(annotations=READ_ONLY)
-def inspect_node_packages(compare_last: bool = False) -> dict:
+def inspect_node_packages(
+    compare_last: bool = False, include_report: bool = True
+) -> DiagnosticResult:
     """Audit the Node.js and Bun ecosystem: versions, global packages, and updates.
 
-    Detects all Node installations (Claude Code/Hermes, Homebrew, others),
-    reports npm global packages per installation, Bun global tools in ~/.bun/bin,
-    and which packages have updates available.
-    Set compare_last=True to diff findings against the previous run
-    with the same parameters.
+    Detects all Node installations (Claude Code/Hermes, Homebrew on Apple
+    Silicon or Intel, nvm/fnm/volta), reports npm global packages per
+    installation, Bun global tools in ~/.bun/bin, and which packages have
+    updates available.
+
+    Args:
+        compare_last: Diff findings against the previous run with the same parameters
+        include_report: Include the full prose report (set False for low-token sweeps)
     """
-    return run_diagnostic_structured("mac-node-packages.sh", compare_last=compare_last)
+    return run_diagnostic_structured(
+        "mac-node-packages.sh",
+        compare_last=compare_last,
+        include_report=include_report,
+    )
 
 
 @mcp.tool(annotations=MUTATING)
-def update_node_packages(apply: bool = False, include_mcp_venvs: bool = False) -> dict:
+def update_node_packages(
+    apply: bool = False,
+    include_mcp_venvs: bool = False,
+    include_report: bool = True,
+) -> DiagnosticResult:
     """Show or apply updates for global Node.js and Bun packages.
 
     Default (dry-run): reports what npm outdated -g shows. No changes made.
@@ -343,6 +483,7 @@ def update_node_packages(apply: bool = False, include_mcp_venvs: bool = False) -
     Args:
         apply: If True, actually run update commands (default: dry-run only)
         include_mcp_venvs: If True, also audit Python venv MCP servers for pip updates
+        include_report: Include the full prose report
     """
     if apply and os.environ.get(ALLOW_MUTATIONS_ENV) != "1":
         return {
@@ -367,10 +508,17 @@ def update_node_packages(apply: bool = False, include_mcp_venvs: bool = False) -
                 "updates, then have them restart the server with "
                 f"{ALLOW_MUTATIONS_ENV}=1, or re-run with apply=False for a "
                 "dry-run report."
-            ),
+            )
+            if include_report
+            else "",
         }
     return run_diagnostic_structured(
-        "mac-node-update.sh", apply=apply, include_mcp_venvs=include_mcp_venvs
+        "mac-node-update.sh",
+        apply=apply,
+        include_mcp_venvs=include_mcp_venvs,
+        include_report=include_report,
+        _record_state=False,
+        _timeout=MUTATION_TIMEOUT_SECS if apply else SCRIPT_TIMEOUT_SECS,
     )
 
 
@@ -436,9 +584,9 @@ def security_review() -> str:
         "(FileVault off, SIP disabled) are the headline; WARN items are "
         "configuration choices to confirm with the user, not necessarily "
         "problems.\n"
-        "2. Follow up on startup warnings (unsigned or temp-path persistence "
-        "items) with investigate_startup_items to see the full launch services "
-        "picture and identify what each item belongs to.\n"
+        "2. Follow up on startup warnings (unsigned, ad-hoc, or temp-path "
+        "persistence items) with investigate_startup_items to see the full "
+        "launch services picture and identify what each item belongs to.\n"
         "3. Call list_mcp_servers — MCP configs are part of the attack surface "
         "on a developer machine; flag any with broken paths.\n"
         "4. Summarize as: baseline protections (on/off), exposure the user "

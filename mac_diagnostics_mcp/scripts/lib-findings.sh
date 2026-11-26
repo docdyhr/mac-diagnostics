@@ -1,6 +1,22 @@
 #!/usr/bin/env bash
 # lib-findings.sh — machine-readable findings for agent consumers.
 #
+# Force C locale so numbers, percentages, decimal separators, and dates format
+# deterministically across all user locales (e.g. avoiding UTF-8 NBSP in
+# `97 %` or comma decimals in `1024,00M` on European macOS setups).
+export LC_ALL=C
+export LANG=C
+
+# Ensure standard macOS tool directories are on PATH when invoked from GUI MCP
+# clients (Claude Desktop, Cursor, Windsurf) that inherit launchd's minimal PATH.
+for _diag_dir in /opt/homebrew/bin /opt/homebrew/sbin /usr/local/bin /usr/local/sbin "$HOME/.local/bin" "$HOME/.bun/bin"; do
+  if [[ -d "$_diag_dir" && ":$PATH:" != *":$_diag_dir:"* ]]; then
+    PATH="$PATH:$_diag_dir"
+  fi
+done
+export PATH
+unset _diag_dir
+
 # A finding is a single line in the report:
 #
 #   FINDING:<SEVERITY>:<domain>: <free-text message> [suggest: <tool>(<args>)]
