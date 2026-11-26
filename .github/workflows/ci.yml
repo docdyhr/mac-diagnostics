@@ -65,7 +65,10 @@ jobs:
               exit 1
             }
             # Every report must have a header and the findings section
-            grep -q "Diagnostic Report\|Audit Report\|Update Report\|Quick Health Check" "$out" \
+            # Header convention: first line is "macOS <thing> ... Report"
+            # (or the Quick Health Check banner) — match the convention,
+            # not a whitelist of specific report names.
+            head -5 "$out" | grep -q "Report\|Quick Health Check" \
               || { echo "::error::$name: missing report header"; exit 1; }
             grep -q "Machine-readable findings" "$out" \
               || { echo "::error::$name: missing findings section"; exit 1; }

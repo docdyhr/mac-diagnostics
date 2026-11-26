@@ -3,6 +3,60 @@
 All notable changes to this project will be documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+- **Persistence spot-check: root-only helpers no longer WARN as "unsigned"** —
+  binaries readable only by root (e.g. `/Library/PrivilegedHelperTools/*`)
+  made `codesign -v` fail with permission denied and were misreported as
+  WARN "unsigned binary". They now get a distinct `UNREADABLE` status with
+  an INFO finding advising `sudo codesign -v`, and the all-clear INFO
+  finding only fires when nothing is unsigned, temp-pathed or unverifiable.
+
+## [0.6.1] — 2026-11-26
+
+### Added
+- **`check_network_addons`: Endpoint Security monitors** — Mac Monitor
+  detection (app version; `macmonitor status` works without sudo; WARN
+  when the app is installed but its Security Extension is not active,
+  i.e. no live ES telemetry) and Apple `eslogger` availability
+  (built into macOS 13+; event-type count; bounded manual capture
+  commands, since streaming requires root).
+
+## [0.6.0] — 2026-11-26
+
+### Fixed
+- **`investigate_network` packet-loss findings never fired** — the grep
+  window (`-A3`) was too small; the loss line sits ~10 lines below the
+  ping section title, so both the CRIT "no outbound connectivity" and the
+  INFO "connectivity OK" findings could never trigger. Pre-existing bug.
+
+### Added
+- **`check_network_addons` MCP tool** (`mac-network-addons.sh`) — third-party
+  network/security tool integrations, cleanly separated from the native
+  checks: feature-detected inventory (Little Snitch, LuLu, KnockKnock,
+  Netiquette, TaskExplorer, BlockBlock, ReiKey, OverSight, DNSMonitor,
+  Wireshark, osquery, dnscrypt-proxy, mitmproxy), Little Snitch daemon and
+  version, network-extension state (WARN when installed but not filtering),
+  Endpoint Security (BPF) extension state, root-gated CLI data reported
+  with the manual sudo command (the script never sudo's), dnscrypt-proxy
+  local-resolver probe, and a WARN when multiple DNS-encryption paths are
+  active at once (they silently bypass each other). The KnockKnock
+  persistence scan (~30s, needs Full Disk Access) and osquery snapshot are
+  gated behind `deep=True`; absent tools are skipped explicitly.
+- **`investigate_network` DNS-tamper and interception checks** — native
+  macOS tools only: cross-resolver answer comparison (default resolver vs
+  1.1.1.1, disjoint IP sets → WARN), macOS resolver stack (`dscacheutil`)
+  vs direct `dig` divergence detection, manual vs DHCP vs effective DNS
+  config comparison, `/etc/hosts` non-default entries (WARN on well-known
+  domain overrides), system proxy/PAC detection via `scutil --proxy`,
+  configuration-profile inventory, ARP duplicate-MAC detection and gateway
+  MAC identity (diffable via `compare_last`), process-attributed
+  ESTABLISHED connections via `lsof`, user processes holding port-53
+  sockets, and third-party system-extension inventory. Third-party
+  integrations (Little Snitch, KnockKnock, …) are deliberately kept out
+  of this script and will live in a separate add-ons tool.
+
 ## [0.5.0] — 2026-11-22
 
 ### Added

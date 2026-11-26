@@ -1,7 +1,7 @@
 # Product Requirements Document — mac-diagnostics
 
-Status: living document · Last updated: 2026-11-20
-Current shipped version: 0.2.0 (2026-11-16)
+Status: living document · Last updated: 2026-11-26
+Current shipped version: 0.6.1 (2026-11-26)
 
 ---
 
@@ -119,6 +119,7 @@ independently shippable; later items build on earlier ones).
 | 13 | Expanded prompt library (security review, pre-travel check) | ✅ **shipped 2026-11-21** (0.5.0) — `security_review` shipped in 0.4.0; `pre_travel_check` closes the item |
 | 14 | Peripheral/USB health | Noisy output varies by machine; needs curation design |
 | 15 | Log-volume analysis | Conflicts with bounded-execution principle; needs sampling design |
+| 16 | Network security: DNS-tamper detection + third-party add-ons | ✅ **shipped 2026-11-26** (0.6.0) — extended `investigate_network` (cross-resolver DNS diff, stack-vs-dig, DHCP/manual/effective DNS, /etc/hosts, proxy/PAC, profiles, ARP, lsof attribution) + new `check_network_addons` (Little Snitch incl. Endpoint Security/BPF state, KnockKnock, dnscrypt-proxy; native vs third-party cleanly separated) |
 
 ## 6. P0 specifications
 
@@ -210,6 +211,9 @@ full security audit.
   (`check_software_updates`), crash/hang trend analysis (extended
   `investigate_crashes`), and the `pre_travel_check` prompt. Item 11
   (thermal) researched and parked — see its backlog row.
+- **0.6.0** — Backlog item 16: network security checks. Also fixes a
+  pre-existing smoke-test header whitelist that left CI red since 0.4.0,
+  and the packet-loss findings that could never fire.
 - Backlog items are promoted only after the previous release ships and the
   changelog is reviewed against §3's gap list.
 

@@ -141,10 +141,37 @@ def investigate_disk(verbose: bool = False, compare_last: bool = False) -> dict:
 @mcp.tool(annotations=READ_ONLY)
 def investigate_network(compare_last: bool = False) -> dict:
     """Test network connectivity, DNS resolution, routing, and interface configuration.
-    Runs ping tests, nslookup, and an HTTP latency check to apple.com.
-    Set compare_last=True to diff findings against the previous run
-    with the same parameters."""
+    Runs ping tests, nslookup, and an HTTP latency check to apple.com, plus
+    native DNS-tamper checks: cross-resolver answer comparison (default
+    resolver vs 1.1.1.1 vs the macOS resolver stack), DHCP vs manual vs
+    effective DNS config, /etc/hosts overrides, proxy/PAC detection,
+    configuration profiles, ARP duplicate-MAC and gateway identity, and
+    process-attributed connections (lsof). Native macOS tools only;
+    third-party integrations (Little Snitch, KnockKnock) live in
+    check_network_addons. Set compare_last=True to diff findings against
+    the previous run with the same parameters."""
     return run_diagnostic_structured("mac-network.sh", compare_last=compare_last)
+
+
+@mcp.tool(annotations=READ_ONLY)
+def check_network_addons(deep: bool = False, compare_last: bool = False) -> dict:
+    """Audit third-party network/security tool integrations (Little Snitch,
+    KnockKnock, Netiquette, LuLu, DNSMonitor, Mac Monitor, eslogger,
+    osquery, dnscrypt-proxy). Reports presence, versions, running state,
+    Little Snitch network and Endpoint Security (BPF) extension states,
+    Mac Monitor Security Extension state (live ES telemetry), Apple
+    eslogger availability, and DNS-encryption path conflicts. Everything
+    is read-only and feature-detected — absent tools are skipped
+    explicitly, and root-gated data (Little Snitch CLI export, traffic
+    log, eslogger/macmonitor capture) is reported with the manual sudo
+    command instead. The KnockKnock persistence scan (~30s, needs Full
+    Disk Access) and the osquery snapshot only run with deep=True. Use
+    investigate_network for native macOS network checks. Set
+    compare_last=True to diff findings against the previous run with the
+    same parameters."""
+    return run_diagnostic_structured(
+        "mac-network-addons.sh", deep=deep, compare_last=compare_last
+    )
 
 
 @mcp.tool(annotations=READ_ONLY)
