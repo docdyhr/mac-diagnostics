@@ -3,6 +3,16 @@
 All notable changes to this project will be documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+- **Persistence spot-check: root-only helpers no longer WARN as "unsigned"** —
+  binaries readable only by root (e.g. `/Library/PrivilegedHelperTools/*`)
+  made `codesign -v` fail with permission denied and were misreported as
+  WARN "unsigned binary". They now get a distinct `UNREADABLE` status with
+  an INFO finding advising `sudo codesign -v`, and the all-clear INFO
+  finding only fires when nothing is unsigned, temp-pathed or unverifiable.
+
 ## [0.6.1] — 2026-11-26
 
 ### Added

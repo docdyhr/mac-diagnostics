@@ -172,6 +172,7 @@ FINDINGS=$(
 
   # Assessment results (only present when --assess ran).
   unsigned=$(grep -c '|UNSIGNED$' "$REPORT" || true)
+  unreadable=$(grep -c '|UNREADABLE$' "$REPORT" || true)
   temp_path=$(grep -c '|TEMP-PATH$' "$REPORT" || true)
   if (( unsigned > 0 )); then
     while IFS= read -r line; do
@@ -181,6 +182,14 @@ FINDINGS=$(
     done < <(grep '|UNSIGNED$' "$REPORT" | head -5)
     (( unsigned > 5 )) && finding WARN startup "...and $((unsigned - 5)) more unsigned persistence item(s) — see report"
   fi
+  if (( unreadable > 0 )); then
+    while IFS= read -r line; do
+      name=$(echo "$line" | cut -d'|' -f2)
+      prog=$(echo "$line" | cut -d'|' -f3)
+      finding INFO startup "cannot verify signature of root-only persistence item $name: $prog (verify with: sudo codesign -v $prog)"
+    done < <(grep '|UNREADABLE$' "$REPORT" | head -5)
+    (( unreadable > 5 )) && finding INFO startup "...and $((unreadable - 5)) more unverifiable persistence item(s) — see report"
+  fi
   if (( temp_path > 0 )); then
     while IFS= read -r line; do
       name=$(echo "$line" | cut -d'|' -f2)
@@ -188,7 +197,7 @@ FINDINGS=$(
       finding WARN startup "persistence item $name runs from a temp path: $prog"
     done < <(grep '|TEMP-PATH$' "$REPORT" | head -5)
   fi
-  if (( ASSESS && unsigned == 0 && temp_path == 0 )); then
+  if (( ASSESS && unsigned == 0 && temp_path == 0 && unreadable == 0 )); then
     finding INFO startup "all checked third-party persistence items are signed and in sane locations"
   fi
 )

@@ -233,6 +233,7 @@ FINDINGS=$(
 
   # Persistence spot-check results.
   unsigned=$(grep -c '|UNSIGNED$' "$REPORT" || true)
+  unreadable=$(grep -c '|UNREADABLE$' "$REPORT" || true)
   missing=$(grep -c '|MISSING$' "$REPORT" || true)
   temp_path=$(grep -c '|TEMP-PATH$' "$REPORT" || true)
   scripts_n=$(grep -c '|SCRIPT$' "$REPORT" || true)
@@ -249,6 +250,14 @@ FINDINGS=$(
     done < <(grep '|UNSIGNED$' "$REPORT" | head -5)
     (( unsigned > 5 )) && finding WARN startup "...and $((unsigned - 5)) more unsigned persistence item(s) — see report"
   fi
+  if (( unreadable > 0 )); then
+    while IFS= read -r line; do
+      name=$(echo "$line" | cut -d'|' -f2)
+      prog=$(echo "$line" | cut -d'|' -f3)
+      finding INFO startup "cannot verify signature of root-only persistence item $name: $prog (verify with: sudo codesign -v $prog)"
+    done < <(grep '|UNREADABLE$' "$REPORT" | head -5)
+    (( unreadable > 5 )) && finding INFO startup "...and $((unreadable - 5)) more unverifiable persistence item(s) — see report"
+  fi
   if (( temp_path > 0 )); then
     while IFS= read -r line; do
       name=$(echo "$line" | cut -d'|' -f2)
@@ -259,7 +268,7 @@ FINDINGS=$(
   if (( missing > 0 )); then
     finding INFO startup "${missing} persistence item(s) point at missing binaries (stale entries)"
   fi
-  if (( unsigned == 0 && temp_path == 0 )); then
+  if (( unsigned == 0 && temp_path == 0 && unreadable == 0 )); then
     finding INFO startup "all checked third-party persistence items are signed and in sane locations"
   fi
 )

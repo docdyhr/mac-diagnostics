@@ -9,7 +9,7 @@
 #
 # Prints one normalized line per item:
 #   ITEM_STATUS|<plist name>|<program>|<status>
-# status: SIGNED | UNSIGNED | MISSING | TEMP-PATH | SCRIPT | NO-PROGRAM
+# status: SIGNED | UNSIGNED | UNREADABLE | MISSING | TEMP-PATH | SCRIPT | NO-PROGRAM
 # (and ITEM_STATUS|(truncated)||CAPPED-AT-40 when the cap is hit).
 
 assess_persistence_items() {
@@ -44,6 +44,13 @@ assess_persistence_items() {
         continue
         ;;
     esac
+    # Root-only binaries (e.g. /Library/PrivilegedHelperTools, mode
+    # -rwx--x--x) make codesign fail with permission denied, not because
+    # they are unsigned — report them separately so they do not WARN.
+    if [[ ! -r "$prog" ]]; then
+      echo "ITEM_STATUS|$name|$prog|UNREADABLE"
+      continue
+    fi
     # Scripts cannot be code-signed; being unsigned is expected for them.
     case "$prog" in
       *.sh|*.py|*.pl|*.rb|*.command)
