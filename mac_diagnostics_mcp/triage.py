@@ -7,7 +7,9 @@ No ML, no heuristics that could silently drift — a word-boundary lookup table.
 """
 
 import re
-from typing import Any, TypedDict
+from typing import Any
+
+from typing_extensions import TypedDict
 
 
 class TriageStep(TypedDict):

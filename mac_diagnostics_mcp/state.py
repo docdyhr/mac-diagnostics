@@ -14,7 +14,9 @@ import tempfile
 from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
-from typing import NotRequired, TypedDict
+from typing import NotRequired
+
+from typing_extensions import TypedDict
 
 SCHEMA_VERSION = 1
 MAX_RECORDS = 100

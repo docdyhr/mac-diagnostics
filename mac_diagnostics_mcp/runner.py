@@ -3,7 +3,9 @@ import re
 import signal
 import subprocess
 from pathlib import Path
-from typing import NotRequired, TypedDict
+from typing import NotRequired
+
+from typing_extensions import TypedDict
 
 from mac_diagnostics_mcp import state
 from mac_diagnostics_mcp.state import Delta, Finding
