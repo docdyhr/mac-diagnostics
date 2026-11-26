@@ -1,6 +1,6 @@
 # Baselines & diffs — design note (0.4.0, PRD item 5)
 
-Status: proposal · Author: agent + owner session 2026-11-20
+Status: implemented · Author: agent + owner session 2026-11-20
 Resolves PRD §8 open question 2 (state location).
 
 ## Problem
@@ -30,11 +30,14 @@ findings, so it is the right place to record and diff:
 3. If the tool was called with `compare_last=True`, the runner reads the
    script's state file, computes the delta, and adds a `"delta"` key to the
    structured result.
-4. The runner then appends the current run to the state file.
+4. If the run completed cleanly (`not timed_out and not truncated`), the
+   runner appends the current run to the state file. Incomplete runs never
+   poison baselines.
 
-Recording happens on **every** server-side run (not only when comparing), so
-a baseline always exists for the next comparison. Standalone CLI runs of the
-scripts do not record state — scripts never touch the state dir.
+Recording happens on **every** complete read-only server-side run (not only
+when comparing), so a baseline always exists for the next comparison.
+Standalone CLI runs of the scripts do not record state — scripts never touch
+the state dir.
 
 ### Storage
 
@@ -46,11 +49,11 @@ scripts do not record state — scripts never touch the state dir.
 ```
 
 - One JSON object per line, append-only. No read-modify-write on the happy
-  path; pruning is the only rewrite.
+  path; pruning is an atomic tempfile replace.
 - Per-user, not per-install — works under `uvx mac-diagnostics-mcp` with no
   checkout, surviving reinstalls.
-- Directory `0700`, files `0600`: findings can contain usernames (admin
-  lists) and config details.
+- Directory `0700`, files opened upfront with mode `0600`: findings can
+  contain usernames (admin lists) and config details.
 
 ### Record schema (v1)
 
@@ -70,26 +73,31 @@ scripts do not record state — scripts never touch the state dir.
 
 - `v`: schema version. Readers ignore unknown fields; a `v` higher than
   supported → skip the record (forward compatibility for downgrade cases).
-- `params`: the tool kwargs (excluding `compare_last`). Comparisons only
-  match runs with identical params — a 1h sleep window must not diff against
-  a 24h window. If no param-identical run exists, fall back to the most
-  recent run and set `"params_mismatch": true` in the delta.
+- `params`: the tool kwargs (excluding `compare_last` and `include_report`).
+  Comparisons only match runs with identical params — a 1h sleep window must
+  not diff against a 24h window. If no param-identical run exists, fall back
+  to the most recent run and set `"params_mismatch": true` in the delta.
 - `metrics`: optional small numeric map extracted from findings details
   (first integer in the detail string), enabling "grew 8 GB" phrasing. Best
   effort; absence is fine.
 
 ### Finding identity and the diff
 
-Findings contain variable numbers, so identity uses a **normalized key**:
+Findings contain variable numbers and MAC addresses, and a metric crossing a
+threshold may also escalate severity (`WARN` → `CRIT`), so identity uses a
+**severity-agnostic normalized key**:
 
 ```
-key = (severity, domain, mask_numbers(detail))
+key = (domain, mask_numbers(detail))
 ```
 
-`mask_numbers` replaces every run of digits with `#`, so
-"boot volume / is 92% full" and "boot volume / is 96% full" share a key and
-diff as a *changed* finding (old value, new value, metric delta) rather than
-one resolved plus one new.
+`mask_numbers` replaces MAC addresses with `<mac>` and every run of digits
+with `#`, so "boot volume / is 90% full" (`WARN`) and "boot volume / is 96%
+full" (`CRIT`) share a key and diff as a *changed* finding (with
+`severity_change: "WARN -> CRIT"`) rather than one resolved plus one new.
+Exact unchanged findings cancel out 1-for-1 before masked pairing so multiple
+findings under the same domain/pattern (e.g. open TCP ports) never clobber one
+another.
 
 Delta structure added to the tool result:
 
@@ -99,8 +107,8 @@ Delta structure added to the tool result:
   "params_mismatch": false,
   "new": [...],
   "resolved": [...],
-  "changed": [{"key": "...", "was": "92% full", "now": "96% full"}],
-  "status_change": "info -> warn"
+  "changed": [{"key": "disk|boot volume / is #% full", "was": "boot volume / is 90% full", "now": "boot volume / is 96% full", "severity_change": "WARN -> CRIT"}],
+  "status_change": "warn -> crit"
 }
 ```
 
@@ -114,13 +122,14 @@ in their *output*; `weekly_maintenance` switches to `compare_last=True`.
 ### Retention
 
 Append-only with lazy pruning: on write, if the file exceeds 100 records,
-rewrite with the most recent 50. At ~1 KB/record, worst case is ~100 KB per
-script per year of weekly runs — negligible.
+atomically rewrite via a `0600` temp file with the most recent 50. At ~1 KB
+per record, worst case is ~100 KB per script per year of weekly runs —
+negligible.
 
 ### Failure handling
 
-- Any state I/O or JSON error → caught, `"delta": {"error": "..."}` or
-  omitted entirely, run result otherwise unaffected.
+- Any state I/O or permission error on read → caught, `"delta": {"error": "..."}`
+  returned, run result otherwise unaffected.
 - Corrupt lines are skipped individually on read.
 
 ## Acceptance
@@ -129,23 +138,7 @@ script per year of weekly runs — negligible.
    call with `compare_last=True` reports it under `changed` with both values.
 2. A run identical to its baseline → empty `new`/`resolved`/`changed`, and
    `status_change` absent.
-3. `chmod 000` the state dir → tools still return full results, `delta.error`
-   set, exit clean.
+3. `chmod 000` the state file/dir → tools still return full results,
+   `delta.error` set, exit clean.
 4. State files are `0600` under `~/.local/state/mac-diagnostics/`.
-5. Scripts (`bash -n`, shellcheck, CI smoke) untouched — no script changes.
-
-## Test plan
-
-- `tests/test_runner.py`: record/append/prune round-trip against a tmp
-  state dir (env override `MAC_DIAG_STATE_DIR`); identity masking; param
-  matching and mismatch fallback; corrupt-line skipping; failure injection
-  proves runs still succeed.
-- `tests/test_server.py`: `compare_last` accepted by tools and never leaks
-  into script argv (extend `TestArgBuilding`-style capture).
-
-## Explicitly deferred
-
-- Cross-*tool* trends ("crash count rising across months") — v1 diffs one
-  script against its own history only.
-- Interactive baselines for CLI users (`--save-baseline` on scripts) — the
-  runner-level design can add this later without format changes.
+5. Scripts (`bash -n`, shellcheck, CI smoke) remain stateless.

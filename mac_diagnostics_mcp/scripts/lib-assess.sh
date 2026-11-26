@@ -8,66 +8,240 @@
 #   run "Persistence items: code-signing spot-check" bash "$LIB_DIR/lib-assess.sh"
 #
 # Prints one normalized line per item:
-#   ITEM_STATUS|<plist name>|<program>|<status>
-# status: SIGNED | UNSIGNED | UNREADABLE | MISSING | TEMP-PATH | SCRIPT | NO-PROGRAM
-# (and ITEM_STATUS|(truncated)||CAPPED-AT-40 when the cap is hit).
+#   ITEM_STATUS|<scope>:<plist name>|<target>|<status>
+# status:
+#   SIGNED | ADHOC-BREW | ADHOC | UNSIGNED | UNREADABLE | MISSING | TEMP-PATH | SCRIPT | NO-PROGRAM
+# (and ITEM_STATUS|(truncated)||CAPPED-AT-100 when the cap is hit).
+#
+# Key guarantees:
+# - Never skips a plist just because an earlier plist used the same binary or
+#   interpreter (e.g. two `/bin/bash` LaunchAgents are both inspected).
+# - Unwraps common shell/language interpreters (`/bin/bash`, `/usr/bin/env`,
+#   `python3`, `node`, `ruby`, ...) to inspect the actual target script/path or
+#   `-c` inline command for `/tmp` paths.
+# - Distinguishes Apple/Developer-ID signatures (`SIGNED`) from linker ad-hoc
+#   signatures (`ADHOC-BREW` under Homebrew prefixes, `ADHOC` elsewhere).
+
+export LC_ALL=C
+export LANG=C
+
+_is_temp_path() {
+  case "$1" in
+    /tmp/*|/private/tmp/*|/var/folders/*|/private/var/folders/*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+_contains_temp_path() {
+  case "$1" in
+    */tmp/*|*/var/folders/*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+_is_interpreter_name() {
+  case "$1" in
+    sh|bash|zsh|dash|ksh|fish|env|python|python[0-9]*|node|bun|deno|ruby|perl|osascript)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+_expand_home() {
+  # Intentional literal tilde match on unexpanded plist strings.
+  # shellcheck disable=SC2088
+  if [[ "$1" == "~/"* ]]; then
+    echo "$HOME/${1:2}"
+  else
+    echo "$1"
+  fi
+}
+
+_classify_path() {
+  local target="$1"
+  local cache_file="$2"
+
+  if _is_temp_path "$target"; then
+    echo "TEMP-PATH"
+    return
+  fi
+  if [[ ! -e "$target" ]]; then
+    echo "MISSING"
+    return
+  fi
+  # Root-only binaries (e.g. /Library/PrivilegedHelperTools, mode -rwx--x--x)
+  # make codesign fail with permission denied, not because they are unsigned.
+  if [[ ! -r "$target" ]]; then
+    echo "UNREADABLE"
+    return
+  fi
+  case "$target" in
+    *.sh|*.py|*.pl|*.rb|*.js|*.ts|*.mjs|*.command|*.scpt|*.applescript)
+      echo "SCRIPT"
+      return
+      ;;
+  esac
+  if head -c 2 "$target" 2>/dev/null | grep -q '^#!'; then
+    echo "SCRIPT"
+    return
+  fi
+
+  if [[ -f "$cache_file" ]]; then
+    local cached
+    cached=$(grep -F "${target}|" "$cache_file" | head -1 | cut -d'|' -f2 || true)
+    if [[ -n "$cached" ]]; then
+      echo "$cached"
+      return
+    fi
+  fi
+
+  local result="UNSIGNED"
+  if codesign -v "$target" 2>/dev/null; then
+    local dv
+    dv=$(codesign -dv "$target" 2>&1 || true)
+    if echo "$dv" | grep -q '^Signature=adhoc'; then
+      case "$target" in
+        /opt/homebrew/*|/usr/local/Cellar/*|/usr/local/opt/*)
+          result="ADHOC-BREW"
+          ;;
+        *)
+          result="ADHOC"
+          ;;
+      esac
+    else
+      result="SIGNED"
+    fi
+  fi
+
+  echo "${target}|${result}" >> "$cache_file"
+  echo "$result"
+}
+
+_assess_single_plist() {
+  local scope="$1"
+  local plist="$2"
+  local cache_file="$3"
+  local name label prog arg0 base
+
+  name=$(basename "$plist")
+  case "$name" in com.apple.*) return 0 ;; esac
+  label="${scope}:${name}"
+
+  prog=$(/usr/libexec/PlistBuddy -c "Print :Program" "$plist" 2>/dev/null || true)
+  arg0=$(/usr/libexec/PlistBuddy -c "Print :ProgramArguments:0" "$plist" 2>/dev/null || true)
+  [[ -z "$prog" ]] && prog="$arg0"
+
+  if [[ -z "$prog" ]]; then
+    echo "ITEM_STATUS|${label}||NO-PROGRAM"
+    return 0
+  fi
+
+  prog=$(_expand_home "$prog")
+  base=$(basename "$prog")
+
+  # Unwrap shell/script interpreters to inspect the actual payload argument.
+  if _is_interpreter_name "$base"; then
+    # Verify the interpreter itself exists/isn't in a temp path first.
+    if _is_temp_path "$prog"; then
+      echo "ITEM_STATUS|${label}|${prog}|TEMP-PATH"
+      return 0
+    fi
+    if [[ "$prog" == /* && ! -e "$prog" ]]; then
+      echo "ITEM_STATUS|${label}|${prog}|MISSING"
+      return 0
+    fi
+
+    local idx=1 arg next_arg wd candidate
+    while (( idx <= 8 )); do
+      arg=$(/usr/libexec/PlistBuddy -c "Print :ProgramArguments:${idx}" "$plist" 2>/dev/null || true)
+      [[ -z "$arg" ]] && break
+
+      if [[ "$arg" == "-c" || "$arg" == "-e" ]]; then
+        next_arg=$(/usr/libexec/PlistBuddy -c "Print :ProgramArguments:$((idx + 1))" "$plist" 2>/dev/null || true)
+        if _contains_temp_path "$next_arg"; then
+          echo "ITEM_STATUS|${label}|${prog} ${arg} (temp-path inline)|TEMP-PATH"
+        else
+          echo "ITEM_STATUS|${label}|${prog} ${arg} (inline script)|SCRIPT"
+        fi
+        return 0
+      fi
+
+      if [[ "$arg" == "-m" ]]; then
+        next_arg=$(/usr/libexec/PlistBuddy -c "Print :ProgramArguments:$((idx + 1))" "$plist" 2>/dev/null || true)
+        echo "ITEM_STATUS|${label}|${prog} -m ${next_arg:-?}|SCRIPT"
+        return 0
+      fi
+
+      # Skip flags, env KEY=VALUE assignments, and chained interpreter names
+      # (e.g. `/usr/bin/env bash /path/to/script.sh`).
+      case "$arg" in
+        -*|*=*) idx=$((idx + 1)); continue ;;
+      esac
+      if _is_interpreter_name "$(basename "$arg")"; then
+        idx=$((idx + 1))
+        continue
+      fi
+
+      candidate=$(_expand_home "$arg")
+      if [[ "$candidate" != /* ]]; then
+        wd=$(/usr/libexec/PlistBuddy -c "Print :WorkingDirectory" "$plist" 2>/dev/null || true)
+        wd=$(_expand_home "$wd")
+        if [[ -n "$wd" ]]; then
+          candidate="${wd%/}/${candidate}"
+        else
+          echo "ITEM_STATUS|${label}|${prog} ${arg}|SCRIPT"
+          return 0
+        fi
+      fi
+
+      local sub_status
+      sub_status=$(_classify_path "$candidate" "$cache_file")
+      echo "ITEM_STATUS|${label}|${candidate}|${sub_status}"
+      return 0
+    done
+
+    # Interpreter with no inspectable script file (e.g. interactive/flag-only).
+    echo "ITEM_STATUS|${label}|${prog}|SCRIPT"
+    return 0
+  fi
+
+  local status
+  status=$(_classify_path "$prog" "$cache_file")
+  echo "ITEM_STATUS|${label}|${prog}|${status}"
+}
 
 assess_persistence_items() {
   shopt -s nullglob
-  local seen="" count=0 plist name prog
-  for plist in ~/Library/LaunchAgents/*.plist \
-               /Library/LaunchAgents/*.plist \
-               /Library/LaunchDaemons/*.plist; do
-    name=$(basename "$plist")
-    case "$name" in com.apple.*) continue ;; esac
-    prog=$(/usr/libexec/PlistBuddy -c "Print :Program" "$plist" 2>/dev/null \
-      || /usr/libexec/PlistBuddy -c "Print :ProgramArguments:0" "$plist" 2>/dev/null \
-      || echo "")
-    if [[ -z "$prog" ]]; then
-      echo "ITEM_STATUS|$name||NO-PROGRAM"
-      continue
-    fi
-    case " $seen " in *" $prog "*) continue ;; esac
-    seen="$seen $prog"
-    count=$((count + 1))
-    if (( count > 40 )); then
-      echo "ITEM_STATUS|(truncated)||CAPPED-AT-40"
-      break
-    fi
-    if [[ ! -e "$prog" ]]; then
-      echo "ITEM_STATUS|$name|$prog|MISSING"
-      continue
-    fi
-    case "$prog" in
-      /tmp/*|/private/tmp/*|/var/folders/*|/private/var/folders/*)
-        echo "ITEM_STATUS|$name|$prog|TEMP-PATH"
-        continue
-        ;;
-    esac
-    # Root-only binaries (e.g. /Library/PrivilegedHelperTools, mode
-    # -rwx--x--x) make codesign fail with permission denied, not because
-    # they are unsigned — report them separately so they do not WARN.
-    if [[ ! -r "$prog" ]]; then
-      echo "ITEM_STATUS|$name|$prog|UNREADABLE"
-      continue
-    fi
-    # Scripts cannot be code-signed; being unsigned is expected for them.
-    case "$prog" in
-      *.sh|*.py|*.pl|*.rb|*.command)
-        echo "ITEM_STATUS|$name|$prog|SCRIPT"
-        continue
-        ;;
-    esac
-    if head -c 2 "$prog" 2>/dev/null | grep -q '^#!'; then
-      echo "ITEM_STATUS|$name|$prog|SCRIPT"
-      continue
-    fi
-    if codesign -v "$prog" 2>/dev/null; then
-      echo "ITEM_STATUS|$name|$prog|SIGNED"
-    else
-      echo "ITEM_STATUS|$name|$prog|UNSIGNED"
-    fi
+  local cache_file
+  cache_file=$(mktemp "${TMPDIR:-/tmp}/mac-assess-cache.XXXXXX")
+  # Allow overriding directories in unit tests via MAC_DIAG_LAUNCH_DIRS
+  # ("user:/path1;agent:/path2;daemon:/path3").
+  local spec="${MAC_DIAG_LAUNCH_DIRS:-user:$HOME/Library/LaunchAgents;agent:/Library/LaunchAgents;daemon:/Library/LaunchDaemons}"
+
+  local count=0 entry scope dir plist
+  local entries=()
+  IFS=';' read -r -a entries <<< "$spec"
+
+  for entry in "${entries[@]}"; do
+    scope="${entry%%:*}"
+    dir="${entry#*:}"
+    [[ -d "$dir" ]] || continue
+    for plist in "$dir"/*.plist; do
+      case "$(basename "$plist")" in com.apple.*) continue ;; esac
+      count=$((count + 1))
+      if (( count > 100 )); then
+        echo "ITEM_STATUS|(truncated)||CAPPED-AT-100"
+        rm -f "$cache_file"
+        return 0
+      fi
+      _assess_single_plist "$scope" "$plist" "$cache_file"
+    done
   done
+
+  rm -f "$cache_file"
 }
 
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then

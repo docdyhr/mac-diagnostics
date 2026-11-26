@@ -5,7 +5,91 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- **Shared shell library (`lib-common.sh`) and portable timeouts** — extracts
+  common report initialization, temp-directory cleanup, concurrent job
+  launching/collection, and `run_with_timeout` (`timeout` → `gtimeout` →
+  `/usr/bin/perl` fallback) across all 16 diagnostic scripts. Removes the hard
+  runtime dependency on Homebrew `coreutils` so `uvx mac-diagnostics-mcp` and
+  standalone scripts work out of the box on stock macOS.
+- **`include_report: bool = True` on MCP tools & `TypedDict` output schemas** —
+  callers performing multi-tool sweeps can pass `include_report=False` to
+  receive structured `status`/`findings`/`delta` without large prose reports;
+  `DiagnosticResult` and `TriageResult` expose full JSON `outputSchema`
+  metadata to MCP clients.
+- **Expanded `triage` routes** — adds word-boundary routing for
+  `check_network_addons` (`little snitch`, `lulu`, `knockknock`, `spoofing`,
+  `mitm`, `proxy`, `dnscrypt`), `list_mcp_servers` (`mcp`, `claude desktop`,
+  `cursor`), and `inspect_node_packages` (`node`, `npm`, `bun`).
+- **`inspect_node_packages` outdated-package finding** — emits an actionable
+  `INFO` finding with `[suggest: update_node_packages]` when `npm outdated -g`
+  detects available global package updates, and dynamically detects Homebrew
+  prefixes (`/opt/homebrew` on Apple Silicon, `/usr/local` on Intel).
+- **Fixture-driven script & `lib-assess.sh` test suite**
+  (`tests/test_scripts_findings.py`) — tests normalized report findings across
+  scripts via `MAC_DIAG_FINDINGS_FIXTURE`, persistence interpreter unwrapping
+  via `MAC_DIAG_LAUNCH_DIRS`, and zero-leak `TMPDIR` cleanup in `--stdout`
+  mode.
+
+### Changed
+- **Persistence assessment (`lib-assess.sh`)** — unwraps shell and language
+  interpreters (`sh`, `bash`, `env`, `python*`, `node`, `ruby`, …) in
+  `ProgramArguments` to inspect actual target scripts, flags inline `-c`
+  commands referencing `/tmp` or `/var/folders` as `TEMP-PATH`, distinguishes
+  Homebrew linker ad-hoc signatures (`ADHOC-BREW` → `INFO`) from unnotarized
+  third-party ad-hoc binaries (`ADHOC` → `WARN`), prefixes labels with scope
+  (`user:`/`agent:`/`daemon:`), and caches `codesign` results without skipping
+  later plists that share the same binary or interpreter.
+- **Agent-lean `--stdout` output** — human `Suggested interpretation` sections
+  are still written to interactive Desktop/`--out` reports, but omitted in
+  `--stdout` (MCP) mode to save agent context tokens.
+- **Consolidated `mac-mcp-servers.sh` config audit** — replaces six separate
+  Python startups reading `claude_desktop_config.json` with a single pass and
+  emits explicit `WARN` findings when MCP config JSON is malformed.
+
 ### Fixed
+- **Locale-independent parsing (`LC_ALL=C`)** — forces C locale in both
+  `runner.py` and `lib-findings.sh`, fixing dropped battery capacity findings
+  on European locales where `system_profiler` emits UTF-8 non-breaking spaces
+  (`97 %`) and decimal-comma `top`/`vm_stat` parsing issues.
+- **No leaked `$TMPDIR` folders in `--stdout` mode** — `cleanup_diag_dirs`
+  now cleans up both `$JOBS_DIR` and auto-created `--stdout` `$OUTDIR` folders
+  on exit while preserving explicit `--out` and interactive Desktop folders.
+- **`security_audit` sharing-port visibility and regexes** — switches
+  non-loopback listening port detection from unprivileged `lsof` (blind to
+  `root` daemons like `launchd`/`sshd`/`smbd`) to `netstat -an -p tcp`, adds
+  SMB (`:445`) detection, and fixes over-broad port matching.
+- **`investigate_battery` desktop Mac detection** — checks `InternalBattery`
+  presence instead of `No batteries` (which never matched `pmset -g batt`), so
+  Mac mini / Studio / iMac machines properly emit `BATTERY_PRESENT: no`.
+- **`wifi_quality` macOS 15+ SSID redaction & RSSI fallback** — determines
+  association from link status / `Current Network Information:` instead of
+  redacted SSID strings, and falls back to `SPAirPortDataType` `Signal / Noise`
+  when `wdutil` is unavailable without root.
+- **`investigate_network` partial packet loss & active-service DNS check** —
+  emits a `WARN` finding (suggesting `wifi_quality`) on partial packet loss
+  (1–99%), maps the default-route interface dynamically instead of hardcoding
+  `"Wi-Fi"`, and compares primary `resolver #1` nameservers against all
+  configured/DHCP DNS servers.
+- **`quick_health_check` 24h crash counting** — replaces the broken
+  `-newer ~/Library/Preferences` predicate with an exact 24h timestamp marker
+  file and counts legacy `.crash`/`.panic` alongside `.ips`.
+- **Process-group timeout cleanup & incomplete-run baseline protection** —
+  `runner.py` starts scripts in a new session (`start_new_session=True`), kills
+  the entire process group (`os.killpg`) on timeout, validates `since`/`until`
+  formats, appends fallback GUI `PATH` prefixes (`/opt/homebrew/bin`,
+  `/usr/local/bin`, `~/.local/bin`, `~/.bun/bin`), marks timed-out or truncated
+  runs without `WARN`/`CRIT` findings as `status="incomplete"`, and skips
+  recording incomplete runs to `state.py` baselines.
+- **Baseline diff accuracy & atomic state files (`state.py`)** — excludes
+  severity from `_finding_key` so `WARN` → `CRIT` escalations pair as `changed`
+  with `severity_change` instead of `resolved` + `new`, masks MAC addresses
+  alongside digits, cancels exact unchanged findings 1-for-1 before grouping,
+  creates state files with `0o600` upfront via `os.open`, prunes atomically,
+  and surfaces `delta.error` when state files cannot be read.
+- **`triage` substring collisions** — compiles keyword patterns with `\b` word
+  boundaries so `"hotspot"` no longer matches `"hot"` and `"snapshots"` no
+  longer matches `"nap"`.
 - **Persistence spot-check: root-only helpers no longer WARN as "unsigned"** —
   binaries readable only by root (e.g. `/Library/PrivilegedHelperTools/*`)
   made `codesign -v` fail with permission denied and were misreported as
@@ -281,6 +365,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   240 s timeout and 500 KB output cap.
 - Top-level `mac-sleep-investigate.sh` for backwards-compatible invocation.
 
-[Unreleased]: https://github.com/docdyhr/mac-diagnostics/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/docdyhr/mac-diagnostics/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/docdyhr/mac-diagnostics/compare/v0.6.0...v0.6.1
+[0.6.0]: https://github.com/docdyhr/mac-diagnostics/compare/v0.5.0...v0.6.0
+[0.5.0]: https://github.com/docdyhr/mac-diagnostics/compare/v0.4.0...v0.5.0
+[0.4.0]: https://github.com/docdyhr/mac-diagnostics/compare/v0.3.0...v0.4.0
+[0.3.0]: https://github.com/docdyhr/mac-diagnostics/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/docdyhr/mac-diagnostics/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/docdyhr/mac-diagnostics/releases/tag/v0.1.0

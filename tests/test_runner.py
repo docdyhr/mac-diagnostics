@@ -1,5 +1,6 @@
-"""Smoke tests for mac_diagnostics_mcp.runner."""
+"""Tests for mac_diagnostics_mcp.runner and mac_diagnostics_mcp.state."""
 
+import signal
 import subprocess
 from unittest.mock import patch
 
@@ -8,11 +9,15 @@ import pytest
 from mac_diagnostics_mcp import state
 from mac_diagnostics_mcp.runner import (
     MAX_OUTPUT_BYTES,
+    MUTATION_TIMEOUT_SECS,
     SCRIPT_TIMEOUT_SECS,
     SCRIPTS_DIR,
+    _build_env,
+    _kill_process_tree,
     extract_findings,
     run_diagnostic,
     run_diagnostic_structured,
+    validate_time_arg,
     worst_severity,
 )
 
@@ -36,6 +41,28 @@ class TestRunDiagnosticValidation:
     def test_missing_script_message_contains_name(self):
         with pytest.raises(FileNotFoundError, match="totally-fake.sh"):
             run_diagnostic("totally-fake.sh")
+
+    @pytest.mark.parametrize(
+        "valid",
+        [
+            "30s",
+            "15m",
+            "12h",
+            "7d",
+            "2026-05-21",
+            "2026-05-21 22:00",
+            "2026-05-21T22:00:30",
+        ],
+    )
+    def test_validate_time_arg_accepts_valid_inputs(self, valid):
+        validate_time_arg("since", valid)
+
+    @pytest.mark.parametrize(
+        "invalid", ["--evil", "-h", "yesterday", "12h; rm -rf /", ""]
+    )
+    def test_validate_time_arg_rejects_malformed_or_flag_injection(self, invalid):
+        with pytest.raises(ValueError, match="Invalid since"):
+            validate_time_arg("since", invalid)
 
 
 class TestArgBuilding:
@@ -85,8 +112,16 @@ class TestArgBuilding:
     def test_list_mcp_servers_only_stdout_flag(self):
         cmd = self._capture_cmd("mac-mcp-servers.sh")
         assert "--stdout" in cmd
-        # No extra flags for a no-arg tool
         assert len([c for c in cmd if c.startswith("--")]) == 1
+
+    def test_build_env_sets_c_locale_and_fallback_path(self, monkeypatch):
+        monkeypatch.setenv("PATH", "/usr/bin:/bin")
+        monkeypatch.setenv("LC_ALL", "da_DK.UTF-8")
+        env = _build_env()
+        assert env["LC_ALL"] == "C"
+        assert env["LANG"] == "C"
+        assert "/opt/homebrew/bin" in env["PATH"].split(":")
+        assert "/usr/local/bin" in env["PATH"].split(":")
 
 
 class TestConstants:
@@ -94,10 +129,8 @@ class TestConstants:
         assert MAX_OUTPUT_BYTES == 500_000
 
     def test_script_timeout_has_margin_under_client_budget(self):
-        # The MCP client gives up on a tool call after ~240s. Our own timeout
-        # must fire well before that so a (possibly truncated) result can
-        # still make it back to the client instead of the call just hanging.
         assert SCRIPT_TIMEOUT_SECS < 180
+        assert MUTATION_TIMEOUT_SECS < 180
 
 
 class TestTimeoutHandling:
@@ -128,9 +161,6 @@ class TestTimeoutHandling:
         assert f"TIMED OUT after {SCRIPT_TIMEOUT_SECS}s" in result
 
     def test_timeout_survives_hung_kill_communicate(self):
-        # Even the post-kill communicate() can itself hang (e.g. a
-        # grandchild process still holding the pipe open). That must not
-        # propagate as an unhandled exception / second hang.
         class FakeProc:
             returncode = None
 
@@ -152,6 +182,20 @@ class TestTimeoutHandling:
             result = run_diagnostic("mac-sleep-investigate.sh")
 
         assert f"TIMED OUT after {SCRIPT_TIMEOUT_SECS}s" in result
+
+    def test_kill_process_tree_uses_killpg_for_session_leader(self):
+        class FakeProc:
+            pid = 424242
+            killed = False
+
+            def kill(self):
+                self.killed = True
+
+        proc = FakeProc()
+        with patch(f"{RUNNER}.os.killpg") as mock_killpg:
+            _kill_process_tree(proc)
+        mock_killpg.assert_called_once_with(424242, signal.SIGKILL)
+        assert proc.killed is False
 
 
 class TestExtractFindings:
@@ -256,8 +300,14 @@ class TestState:
         assert stat.S_IMODE(f.stat().st_mode) == 0o600
         assert stat.S_IMODE(tmp_path.stat().st_mode) == 0o700
 
-    def test_mask_numbers(self):
+    def test_mask_numbers_and_mac_addresses(self):
         assert state.mask_numbers("/ is 92% full") == "/ is #% full"
+        assert (
+            state.mask_numbers(
+                "default gateway 192.168.1.1 is at MAC a0:b1:c2:d3:e4:f5"
+            )
+            == "default gateway #.#.#.# is at MAC <mac>"
+        )
 
     def test_delta_changed_uses_number_masking(self):
         state.record_run("mac-x.sh", {}, "warn", [self._finding("/ is 90% full")])
@@ -266,13 +316,50 @@ class TestState:
         )
         assert delta["changed"] == [
             {
-                "key": "WARN|disk|/ is #% full",
+                "key": "disk|/ is #% full",
                 "was": "/ is 90% full",
                 "now": "/ is 96% full",
             }
         ]
         assert delta["new"] == [] and delta["resolved"] == []
         assert delta["params_mismatch"] is False
+
+    def test_delta_severity_escalation_paired_as_changed(self):
+        state.record_run(
+            "mac-x.sh", {}, "warn", [self._finding("/ is 90% full", severity="WARN")]
+        )
+        delta = state.compute_delta(
+            "mac-x.sh", {}, "crit", [self._finding("/ is 96% full", severity="CRIT")]
+        )
+        assert delta["new"] == []
+        assert delta["resolved"] == []
+        assert delta["changed"] == [
+            {
+                "key": "disk|/ is #% full",
+                "was": "/ is 90% full",
+                "now": "/ is 96% full",
+                "severity_change": "WARN -> CRIT",
+            }
+        ]
+        assert delta["status_change"] == "warn -> crit"
+
+    def test_delta_multiple_findings_same_masked_key_do_not_clobber(self):
+        prev = [
+            self._finding("TCP port 22 is listening", domain="security"),
+            self._finding("TCP port 8000 is listening", domain="security"),
+        ]
+        curr = [
+            self._finding("TCP port 22 is listening", domain="security"),
+            self._finding("TCP port 8080 is listening", domain="security"),
+        ]
+        state.record_run("mac-x.sh", {}, "warn", prev)
+        delta = state.compute_delta("mac-x.sh", {}, "warn", curr)
+        # Port 22 cancelled out cleanly; port 8000 -> 8080 paired cleanly.
+        assert delta["new"] == []
+        assert delta["resolved"] == []
+        assert len(delta["changed"]) == 1
+        assert delta["changed"][0]["was"] == "TCP port 8000 is listening"
+        assert delta["changed"][0]["now"] == "TCP port 8080 is listening"
 
     def test_delta_new_and_resolved(self):
         state.record_run("mac-x.sh", {}, "warn", [self._finding("old problem")])
@@ -289,6 +376,17 @@ class TestState:
 
     def test_delta_none_without_baseline(self):
         assert state.compute_delta("mac-x.sh", {}, "ok", []) is None
+
+    def test_delta_reports_error_on_unreadable_state_file(self, tmp_path):
+        state.record_run("mac-x.sh", {}, "ok", [])
+        f = tmp_path / "mac-x.jsonl"
+        f.chmod(0o000)
+        try:
+            delta = state.compute_delta("mac-x.sh", {}, "ok", [])
+            assert delta is not None
+            assert "error" in delta
+        finally:
+            f.chmod(0o600)
 
     def test_delta_params_mismatch_falls_back_to_latest(self):
         state.record_run("mac-x.sh", {"since": "1h"}, "warn", [self._finding("x")])
@@ -334,20 +432,25 @@ class TestCompareLastIntegration:
 
         return FakeProc()
 
-    def test_compare_last_never_reaches_script_argv(self):
+    def test_meta_kwargs_never_reach_script_argv(self):
         captured = []
 
         def fake_popen(cmd, **_):
             captured.append(cmd)
-            return self._fake_proc("report\n")
+            return self._fake_proc("report\nFINDING:INFO:disk: / is 40% full\n")
 
         with (
             patch(f"{RUNNER}.Path.exists", return_value=True),
             patch(f"{RUNNER}.subprocess.Popen", side_effect=fake_popen),
         ):
-            run_diagnostic_structured("mac-quick-health.sh", compare_last=True)
+            res = run_diagnostic_structured(
+                "mac-quick-health.sh", compare_last=True, include_report=False
+            )
 
         assert "--compare-last" not in captured[0]
+        assert "--include-report" not in captured[0]
+        assert res["report"] == ""
+        assert len(res["findings"]) == 1
 
     def test_second_run_with_compare_last_yields_delta(self):
         with (
@@ -388,6 +491,10 @@ class TestWorstSeverity:
 
 
 class TestRunDiagnosticStructured:
+    @pytest.fixture(autouse=True)
+    def _state_dir(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("MAC_DIAG_STATE_DIR", str(tmp_path))
+
     def _fake_proc(self, out, err="", returncode=0):
         class FakeProc:
             def communicate(self, timeout=None):
@@ -420,7 +527,7 @@ class TestRunDiagnosticStructured:
         ]
         assert "report text" in result["report"]
 
-    def test_timeout_flag_set_from_marker(self):
+    def test_timeout_marks_status_incomplete_and_skips_baseline_recording(self):
         class TimeoutProc:
             returncode = None
 
@@ -443,4 +550,17 @@ class TestRunDiagnosticStructured:
             result = run_diagnostic_structured("mac-quick-health.sh")
 
         assert result["timed_out"] is True
-        assert result["status"] == "ok"  # no findings in a partial report
+        assert result["status"] == "incomplete"
+        assert state.load_runs("mac-quick-health.sh") == []
+
+    def test_truncated_run_marks_status_incomplete_and_skips_baseline_recording(self):
+        huge = "x" * (MAX_OUTPUT_BYTES + 1024)
+        with (
+            patch(f"{RUNNER}.Path.exists", return_value=True),
+            patch(f"{RUNNER}.subprocess.Popen", return_value=self._fake_proc(huge)),
+        ):
+            result = run_diagnostic_structured("mac-quick-health.sh")
+
+        assert result["truncated"] is True
+        assert result["status"] == "incomplete"
+        assert state.load_runs("mac-quick-health.sh") == []

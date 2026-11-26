@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=mac_diagnostics_mcp/scripts/lib-findings.sh
-source "$(dirname "$0")/lib-findings.sh"
+source "$SCRIPT_DIR/lib-findings.sh"
+# shellcheck source=mac_diagnostics_mcp/scripts/lib-common.sh
+source "$SCRIPT_DIR/lib-common.sh"
 
-STDOUT_MODE=0
 APPLY=0
 INCLUDE_MCP_VENVS=0
-OUTDIR=""
-CONFIG="$HOME/Library/Application Support/Claude/claude_desktop_config.json"
+CONFIG="${MAC_DIAG_CLAUDE_CONFIG:-$HOME/Library/Application Support/Claude/claude_desktop_config.json}"
 
 usage() {
   cat <<EOF
@@ -21,15 +22,15 @@ Usage:
   $0 [options]
 
 Options:
-  --apply            Actually run the update commands (default: dry-run)
+  --apply              Actually run the update commands (default: dry-run)
   --include-mcp-venvs  Also audit Python MCP server venvs for pip updates
-  --out PATH         Output folder (default: ~/Desktop/mac-node-update-<timestamp>)
-  --stdout           Print report to stdout when done (used by MCP server)
-  -h, --help         Show help
+  --out PATH           Output folder (default: ~/Desktop/mac-node-update-<timestamp>)
+  --stdout             Print report to stdout when done (used by MCP server)
+  -h, --help           Show help
 
 Examples:
-  $0 --stdout                          # dry-run: show what needs updating
-  $0 --stdout --apply                  # apply npm and bun updates
+  $0 --stdout                              # dry-run: show what needs updating
+  $0 --stdout --apply                      # apply npm and bun updates
   $0 --stdout --apply --include-mcp-venvs  # also update Python MCP venvs
 EOF
 }
@@ -45,255 +46,40 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# Resolve the output directory after arg parsing. With --stdout (i.e. when
-# the MCP server calls us) default to a temp dir — an agent calling these
-# tools repeatedly must not fill the user's Desktop with report folders.
-# An explicit --out always wins.
-if [[ -z "$OUTDIR" ]]; then
-  if [[ "$STDOUT_MODE" -eq 1 ]]; then
-    OUTDIR=$(mktemp -d "${TMPDIR:-/tmp}/mac-node-update.XXXXXX")
+BREW_PREFIX="$(detect_brew_prefix)"
+UPDATE_ERRORS=0
+
+emit_findings() {
+  local report_file="$1"
+
+  local errs outdated
+  errs=$(grep -oE '^UPDATE_ERRORS: [0-9]+' "$report_file" | grep -oE '[0-9]+' | head -1 || true)
+
+  if grep -q '^MODE: APPLY' "$report_file"; then
+    if [[ "$errs" =~ ^[0-9]+$ ]] && (( errs > 0 )); then
+      finding WARN packages "${errs} package update command(s) reported errors or timed out — check report output"
+    else
+      finding INFO packages "updates were applied (brew upgrade bun, npm update -g)"
+    fi
   else
-    OUTDIR="$HOME/Desktop/mac-node-update-$(date +%Y%m%d-%H%M%S)"
+    outdated=$(grep -oE '^NPM_OUTDATED_COUNT: [0-9]+' "$report_file" | grep -oE '[0-9]+' | head -1 || true)
+    if [[ "$outdated" =~ ^[0-9]+$ ]] && (( outdated > 0 )); then
+      finding INFO packages "dry-run: ${outdated} global npm package(s) have updates available — pass apply=true to update"
+    else
+      finding INFO packages "dry-run only — no changes were made"
+    fi
   fi
-fi
-
-
-mkdir -p "$OUTDIR"
-REPORT="$OUTDIR/report.txt"
-
-section() {
-  echo
-  echo "============================================================"
-  echo "$1"
-  echo "============================================================"
 }
 
-echo "Writing report to: $REPORT" >&2
-
-{
-  echo "macOS Node.js / Bun Update Report"
-  echo "Generated: $(date)"
-  echo "Host: $(hostname)"
-  echo "User: $(whoami)"
-  echo
-  sw_vers
-  echo
-  if [[ "$APPLY" -eq 1 ]]; then
-    echo "MODE: APPLY — update commands will run"
-  else
-    echo "MODE: DRY-RUN — no changes will be made (pass --apply to update)"
-  fi
-} > "$REPORT"
-
-# ── Current version snapshot ──────────────────────────────────────────────────
-{
-  section "Current versions"
-  echo "node    : $(node --version 2>/dev/null || echo 'not found')"
-  echo "npm     : $(npm --version 2>/dev/null || echo 'not found')"
-  BUN_VER="$(bun --version 2>/dev/null || echo 'not found')"
-  echo "bun     : $BUN_VER"
-  echo "uv      : $(uv --version 2>/dev/null || echo 'not found')"
-} | tee -a "$REPORT" >/dev/null
-
-# ── npm: what needs updating (always shown) ────────────────────────────────────
-{
-  section "npm outdated global packages (Homebrew npm, prefix /opt/homebrew)"
-  if [[ ! -x /opt/homebrew/bin/npm ]]; then
-    echo "Homebrew npm not found at /opt/homebrew/bin/npm — skipping."
-    echo "Install: brew install node"
-  else
-    echo "exit code 1 from npm outdated means updates are available (normal npm behaviour)"
-    echo
-    # npm outdated exits 1 when updates exist — always use || true
-    timeout 60 /opt/homebrew/bin/npm outdated -g --prefix /opt/homebrew 2>&1 || true
-  fi
-} | tee -a "$REPORT" >/dev/null
-
-# ── Bun: global tools snapshot (always shown) ─────────────────────────────────
-{
-  section "Bun global tools snapshot (~/.bun/bin)"
-  if [[ -d "$HOME/.bun/bin" ]]; then
-    ls -1 "$HOME/.bun/bin" 2>/dev/null || echo "  (listing failed)"
-  else
-    echo "  ~/.bun/bin not found — no Bun global tools installed"
-  fi
-  echo
-  echo "Note: 'bun update -g' requires a project lockfile and cannot update global tools."
-  echo "To upgrade bun itself: brew upgrade bun"
-} | tee -a "$REPORT" >/dev/null
-
-# ── Apply mode ─────────────────────────────────────────────────────────────────
-if [[ "$APPLY" -eq 1 ]]; then
-
-  # Capture BEFORE snapshots for diff
-  BEFORE_NPM=""
-  if [[ -x /opt/homebrew/bin/npm ]]; then
-    BEFORE_NPM="$(/opt/homebrew/bin/npm list -g --depth=0 --prefix /opt/homebrew 2>/dev/null || echo '(npm list failed)')"
-  fi
-  BEFORE_BUN="$(ls -1 "$HOME/.bun/bin" 2>/dev/null || echo '(empty)')"
-
-  # Update bun (Homebrew-managed)
-  {
-    section "Upgrading bun (Homebrew)"
-    echo "\$ brew upgrade bun"
-    echo
-    if brew list bun &>/dev/null; then
-      timeout 120 brew upgrade bun 2>&1 || echo "brew upgrade bun: already at latest or failed"
-    else
-      echo "bun is not Homebrew-managed — skipping."
-      echo "If bun was installed another way, update it with that method."
-    fi
-  } | tee -a "$REPORT" >/dev/null
-
-  # Update npm global packages
-  {
-    section "Updating Homebrew npm global packages"
-    if [[ ! -x /opt/homebrew/bin/npm ]]; then
-      echo "Homebrew npm not found — skipping."
-    else
-      echo "\$ /opt/homebrew/bin/npm update -g --prefix /opt/homebrew"
-      echo
-      timeout 180 /opt/homebrew/bin/npm update -g --prefix /opt/homebrew 2>&1 || \
-        echo "npm update completed (check output above for any errors)"
-    fi
-  } | tee -a "$REPORT" >/dev/null
-
-  # Capture AFTER snapshots
-  AFTER_NPM=""
-  if [[ -x /opt/homebrew/bin/npm ]]; then
-    AFTER_NPM="$(/opt/homebrew/bin/npm list -g --depth=0 --prefix /opt/homebrew 2>/dev/null || echo '(npm list failed)')"
-  fi
-  AFTER_BUN="$(ls -1 "$HOME/.bun/bin" 2>/dev/null || echo '(empty)')"
-
-  # Show before/after diff
-  {
-    section "Changes: npm global packages (before vs after)"
-    if [[ -z "$BEFORE_NPM" ]]; then
-      echo "Homebrew npm not available — no diff to show."
-    else
-      diff <(echo "$BEFORE_NPM") <(echo "$AFTER_NPM") || true
-      if diff <(echo "$BEFORE_NPM") <(echo "$AFTER_NPM") &>/dev/null; then
-        echo "  (no changes)"
-      fi
-    fi
-  } | tee -a "$REPORT" >/dev/null
-
-  {
-    section "Changes: Bun global tools (before vs after)"
-    diff <(echo "$BEFORE_BUN") <(echo "$AFTER_BUN") || true
-    if diff <(echo "$BEFORE_BUN") <(echo "$AFTER_BUN") &>/dev/null; then
-      echo "  (no changes)"
-    fi
-  } | tee -a "$REPORT" >/dev/null
-
-  {
-    section "Updated versions"
-    echo "node    : $(node --version 2>/dev/null || echo 'not found')"
-    echo "npm     : $(npm --version 2>/dev/null || echo 'not found')"
-    echo "bun     : $(bun --version 2>/dev/null || echo 'not found')"
-    echo "uv      : $(uv --version 2>/dev/null || echo 'not found')"
-  } | tee -a "$REPORT" >/dev/null
-
-else
-  {
-    section "Dry-run complete — no changes made"
-    echo "Review the 'npm outdated' output above, then re-run with --apply to update."
-    echo
-    echo "What --apply does:"
-    echo "  1. brew upgrade bun         (updates bun binary)"
-    echo "  2. npm update -g            (updates npm global packages at /opt/homebrew)"
-  } | tee -a "$REPORT" >/dev/null
-fi
-
-# ── Python MCP venv audit (optional) ──────────────────────────────────────────
-if [[ "$INCLUDE_MCP_VENVS" -eq 1 ]]; then
-  {
-    section "Python MCP server venvs: pip outdated"
-    if [[ ! -f "$CONFIG" ]]; then
-      echo "Claude Desktop config not found: $CONFIG"
-    else
-      MCP_APPLY="$APPLY" python3 << 'PYEOF'
-import json, os, subprocess, sys
-
-config_path = os.path.expanduser(
-    "~/Library/Application Support/Claude/claude_desktop_config.json"
-)
-apply = os.environ.get("MCP_APPLY", "0") == "1"
-
-try:
-    with open(config_path) as f:
-        config = json.load(f)
-except Exception as e:
-    print(f"Cannot read config: {e}")
-    sys.exit(0)
-
-servers = config.get("mcpServers", {})
-seen_pythons: dict[str, str] = {}  # python_path -> server_name
-
-for name in sorted(servers):
-    cmd = servers[name].get("command", "")
-    base = os.path.basename(cmd)
-    if base.startswith("python") and ".venv" in cmd:
-        if cmd not in seen_pythons:
-            seen_pythons[cmd] = name
-
-if not seen_pythons:
-    print("No Python venv MCP servers found.")
-    sys.exit(0)
-
-print(f"Found {len(seen_pythons)} unique Python venv(s)\n")
-
-for python_cmd, server_name in seen_pythons.items():
-    venv_dir = python_cmd[: python_cmd.index(".venv") + len(".venv")]
-    venv_display = venv_dir.replace(os.path.expanduser("~"), "~")
-    print(f"--- {server_name} ({venv_display}) ---")
-
-    if not (os.path.isfile(python_cmd) and os.access(python_cmd, os.X_OK)):
-        print(f"  SKIP: python binary not found: {python_cmd}\n")
-        continue
-
-    result = subprocess.run(
-        [python_cmd, "-m", "pip", "list", "--outdated"],
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    outdated_output = result.stdout.strip()
-
-    if outdated_output:
-        print(outdated_output)
-        if apply:
-            lines = outdated_output.split("\n")[2:]  # skip header rows
-            pkgs = [line.split()[0] for line in lines if line.strip()]
-            if pkgs:
-                print(f"\n  Upgrading: {' '.join(pkgs)}")
-                up = subprocess.run(
-                    [python_cmd, "-m", "pip", "install", "--upgrade"] + pkgs,
-                    capture_output=True,
-                    text=True,
-                    timeout=120,
-                )
-                print(up.stdout.strip())
-                if up.returncode != 0:
-                    print(f"  WARNING: pip upgrade failed:\n{up.stderr[:400]}")
-    else:
-        print("  All packages up to date.")
-        if result.stderr:
-            print(f"  Warnings: {result.stderr[:200]}")
-    print()
-PYEOF
-    fi
-  } | tee -a "$REPORT" >/dev/null
-fi
-
-cat << 'INTERP' | tee -a "$REPORT" >/dev/null
+print_interpretation() {
+  cat <<EOF
 
 ============================================================
 Suggested interpretation
 ============================================================
 
 After applying npm updates, verify with:
-  /opt/homebrew/bin/npm list -g --depth=0 --prefix /opt/homebrew
+  ${BREW_PREFIX}/bin/npm list -g --depth=0 --prefix ${BREW_PREFIX}
 
 After upgrading bun, verify with:
   bun --version
@@ -304,25 +90,232 @@ Claude Code / Hermes node is separate and must NOT be updated here.
 To keep Python MCP venvs up to date, re-run with --include-mcp-venvs.
   Each venv is independent; updating one does not affect the others.
 
-INTERP
+EOF
+}
 
-# Machine-readable findings for agent consumers, parsed from the report.
-FINDINGS=$(
-  section "Machine-readable findings"
+check_findings_fixture
 
-  if [[ "$APPLY" -eq 1 ]]; then
-    finding INFO packages "updates were applied (brew upgrade bun, npm update -g)"
-  else
-    finding INFO packages "dry-run only — no changes were made"
-  fi
-)
-printf '%s
-' "$FINDINGS" >> "$REPORT"
-
-if [[ "$STDOUT_MODE" -eq 1 ]]; then
-  cat "$REPORT"
-else
-  echo "Done."
-  echo "Report saved to:"
-  echo "$REPORT"
+MODE_LINE="MODE: DRY-RUN — no changes will be made (pass --apply to update)"
+if [[ "$APPLY" -eq 1 ]]; then
+  MODE_LINE="MODE: APPLY — update commands will run"
 fi
+
+init_report "mac-node-update" "macOS Node.js / Bun Update Report" "$MODE_LINE"
+
+{
+  section "Current versions"
+  echo "node    : $(node --version 2>/dev/null || echo 'not found')"
+  echo "npm     : $(npm --version 2>/dev/null || echo 'not found')"
+  echo "bun     : $(bun --version 2>/dev/null || echo 'not found')"
+  echo "uv      : $(uv --version 2>/dev/null || echo 'not found')"
+
+  section "npm outdated global packages (Homebrew npm, prefix $BREW_PREFIX)"
+  if [[ ! -x "$BREW_PREFIX/bin/npm" ]]; then
+    echo "Homebrew npm not found at $BREW_PREFIX/bin/npm — skipping."
+    echo "Install: brew install node"
+    echo "NPM_OUTDATED_COUNT: 0"
+  else
+    echo "exit code 1 from npm outdated means updates are available (normal npm behaviour)"
+    echo
+    # npm outdated exits 1 when updates exist — capture without failing
+    out=$(run_with_timeout 30 "$BREW_PREFIX/bin/npm" outdated -g --prefix "$BREW_PREFIX" 2>&1 || true)
+    if [[ -n "$out" ]]; then
+      echo "$out"
+      count=$(echo "$out" | grep -vE '^(Package[[:space:]]|npm WARN|npm notice|$)' | grep -c . || true)
+    else
+      count=0
+    fi
+    echo "NPM_OUTDATED_COUNT: $count"
+  fi
+
+  section "Bun global tools snapshot (~/.bun/bin)"
+  if [[ -d "$HOME/.bun/bin" ]]; then
+    ls -1 "$HOME/.bun/bin" 2>/dev/null || echo "  (listing failed)"
+  else
+    echo "  ~/.bun/bin not found — no Bun global tools installed"
+  fi
+  echo
+  echo "Note: 'bun update -g' requires a project lockfile and cannot update global tools."
+  echo "To upgrade bun itself: brew upgrade bun"
+} >> "$REPORT"
+
+# ── Apply mode ─────────────────────────────────────────────────────────────────
+if [[ "$APPLY" -eq 1 ]]; then
+
+  BEFORE_NPM=""
+  if [[ -x "$BREW_PREFIX/bin/npm" ]]; then
+    BEFORE_NPM="$(run_with_timeout 20 "$BREW_PREFIX/bin/npm" list -g --depth=0 --prefix "$BREW_PREFIX" 2>/dev/null || echo '(npm list failed)')"
+  fi
+  BEFORE_BUN="$(ls -1 "$HOME/.bun/bin" 2>/dev/null || echo '(empty)')"
+
+  # Update bun (Homebrew-managed, bounded to 45s so total fits under 150s MCP limit)
+  {
+    section "Upgrading bun (Homebrew)"
+    echo "\$ brew upgrade bun"
+    echo
+    if command -v brew >/dev/null 2>&1 && brew list bun &>/dev/null; then
+      if ! run_with_timeout 45 brew upgrade bun 2>&1; then
+        echo "brew upgrade bun: failed or timed out"
+        UPDATE_ERRORS=$((UPDATE_ERRORS + 1))
+      fi
+    else
+      echo "bun is not Homebrew-managed — skipping."
+      echo "If bun was installed another way, update it with that method."
+    fi
+
+    section "Updating Homebrew npm global packages"
+    if [[ ! -x "$BREW_PREFIX/bin/npm" ]]; then
+      echo "Homebrew npm not found — skipping."
+    else
+      echo "\$ $BREW_PREFIX/bin/npm update -g --prefix $BREW_PREFIX"
+      echo
+      if ! run_with_timeout 60 "$BREW_PREFIX/bin/npm" update -g --prefix "$BREW_PREFIX" 2>&1; then
+        echo "npm update -g reported errors or timed out"
+        UPDATE_ERRORS=$((UPDATE_ERRORS + 1))
+      fi
+    fi
+  } >> "$REPORT"
+
+  AFTER_NPM=""
+  if [[ -x "$BREW_PREFIX/bin/npm" ]]; then
+    AFTER_NPM="$(run_with_timeout 20 "$BREW_PREFIX/bin/npm" list -g --depth=0 --prefix "$BREW_PREFIX" 2>/dev/null || echo '(npm list failed)')"
+  fi
+  AFTER_BUN="$(ls -1 "$HOME/.bun/bin" 2>/dev/null || echo '(empty)')"
+
+  {
+    section "Changes: npm global packages (before vs after)"
+    if [[ -z "$BEFORE_NPM" ]]; then
+      echo "Homebrew npm not available — no diff to show."
+    else
+      diff <(echo "$BEFORE_NPM") <(echo "$AFTER_NPM") || true
+      if diff <(echo "$BEFORE_NPM") <(echo "$AFTER_NPM") &>/dev/null; then
+        echo "  (no changes)"
+      fi
+    fi
+
+    section "Changes: Bun global tools (before vs after)"
+    diff <(echo "$BEFORE_BUN") <(echo "$AFTER_BUN") || true
+    if diff <(echo "$BEFORE_BUN") <(echo "$AFTER_BUN") &>/dev/null; then
+      echo "  (no changes)"
+    fi
+
+    section "Updated versions"
+    echo "node    : $(node --version 2>/dev/null || echo 'not found')"
+    echo "npm     : $(npm --version 2>/dev/null || echo 'not found')"
+    echo "bun     : $(bun --version 2>/dev/null || echo 'not found')"
+    echo "uv      : $(uv --version 2>/dev/null || echo 'not found')"
+  } >> "$REPORT"
+
+else
+  {
+    section "Dry-run complete — no changes made"
+    echo "Review the 'npm outdated' output above, then re-run with --apply to update."
+    echo
+    echo "What --apply does:"
+    echo "  1. brew upgrade bun         (updates bun binary)"
+    echo "  2. npm update -g            (updates npm global packages at $BREW_PREFIX)"
+  } >> "$REPORT"
+fi
+
+# ── Python MCP venv audit (optional) ──────────────────────────────────────────
+if [[ "$INCLUDE_MCP_VENVS" -eq 1 ]]; then
+  {
+    section "Python MCP server venvs: pip outdated"
+    if [[ ! -f "$CONFIG" ]]; then
+      echo "Claude Desktop config not found: $CONFIG"
+    else
+      if ! MCP_APPLY="$APPLY" MCP_CONFIG_PATH="$CONFIG" python3 << 'PYEOF'
+import json
+import os
+import subprocess
+import sys
+
+config_path = os.environ["MCP_CONFIG_PATH"]
+apply = os.environ.get("MCP_APPLY", "0") == "1"
+
+try:
+    with open(config_path, encoding="utf-8") as f:
+        config = json.load(f)
+except Exception as e:
+    print(f"Cannot read config: {e}")
+    sys.exit(0)
+
+servers = config.get("mcpServers", {})
+seen_pythons = {}
+
+for name in sorted(servers):
+    cfg = servers[name] if isinstance(servers[name], dict) else {}
+    cmd = str(cfg.get("command", ""))
+    base = os.path.basename(cmd)
+    if base.startswith("python") and ".venv" in cmd:
+        if cmd not in seen_pythons:
+            seen_pythons[cmd] = name
+
+if not seen_pythons:
+    print("No Python venv MCP servers found.")
+    sys.exit(0)
+
+print(f"Found {len(seen_pythons)} unique Python venv(s)\n")
+errors = 0
+
+for python_cmd, server_name in seen_pythons.items():
+    venv_dir = python_cmd[: python_cmd.index(".venv") + len(".venv")]
+    venv_display = venv_dir.replace(os.path.expanduser("~"), "~")
+    print(f"--- {server_name} ({venv_display}) ---")
+
+    if not (os.path.isfile(python_cmd) and os.access(python_cmd, os.X_OK)):
+        print(f"  SKIP: python binary not found: {python_cmd}\n")
+        continue
+
+    try:
+        result = subprocess.run(
+            [python_cmd, "-m", "pip", "list", "--outdated"],
+            capture_output=True,
+            text=True,
+            timeout=25,
+        )
+    except subprocess.TimeoutExpired:
+        print("  WARNING: pip list --outdated timed out\n")
+        errors += 1
+        continue
+
+    outdated_output = result.stdout.strip()
+    if outdated_output:
+        print(outdated_output)
+        if apply:
+            lines = outdated_output.split("\n")[2:]
+            pkgs = [line.split()[0] for line in lines if line.strip()]
+            if pkgs:
+                print(f"\n  Upgrading: {' '.join(pkgs)}")
+                try:
+                    up = subprocess.run(
+                        [python_cmd, "-m", "pip", "install", "--upgrade"] + pkgs,
+                        capture_output=True,
+                        text=True,
+                        timeout=45,
+                    )
+                    print(up.stdout.strip())
+                    if up.returncode != 0:
+                        print(f"  WARNING: pip upgrade failed:\n{up.stderr[:400]}")
+                        errors += 1
+                except subprocess.TimeoutExpired:
+                    print("  WARNING: pip upgrade timed out")
+                    errors += 1
+    else:
+        print("  All packages up to date.")
+        if result.stderr:
+            print(f"  Warnings: {result.stderr[:200]}")
+    print()
+
+sys.exit(1 if errors else 0)
+PYEOF
+      then
+        UPDATE_ERRORS=$((UPDATE_ERRORS + 1))
+      fi
+    fi
+  } >> "$REPORT"
+fi
+
+echo "UPDATE_ERRORS: $UPDATE_ERRORS" >> "$REPORT"
+
+finish_report

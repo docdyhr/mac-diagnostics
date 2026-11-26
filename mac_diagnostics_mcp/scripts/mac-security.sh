@@ -1,21 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=mac_diagnostics_mcp/scripts/lib-findings.sh
-source "$(dirname "$0")/lib-findings.sh"
+source "$SCRIPT_DIR/lib-findings.sh"
+# shellcheck source=mac_diagnostics_mcp/scripts/lib-common.sh
+source "$SCRIPT_DIR/lib-common.sh"
 
 # mac-security.sh — read-only audit of macOS security posture.
 #
 # Sections: core protection (FileVault / SIP / Gatekeeper / XProtect),
-# application firewall, sharing services and listening ports, account
-# hygiene, and a code-signing spot-check of persistence items.
-#
-# All checks are cheap (no log show), so there is no conditional-depth
-# gating here. Every check emits a normalized KEY: value line in the report;
-# the findings block parses only those lines, never prose.
-
-STDOUT_MODE=0
-OUTDIR=""
+# application firewall, sharing services and listening ports (system-wide
+# netstat + user-level lsof), account hygiene, and a code-signing spot-check
+# of persistence items.
 
 usage() {
   cat <<EOF
@@ -47,79 +44,166 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# Resolve the output directory after arg parsing. With --stdout (i.e. when
-# the MCP server calls us) default to a temp dir — an agent calling these
-# tools repeatedly must not fill the user's Desktop with report folders.
-# An explicit --out always wins.
-if [[ -z "$OUTDIR" ]]; then
-  if [[ "$STDOUT_MODE" -eq 1 ]]; then
-    OUTDIR=$(mktemp -d "${TMPDIR:-/tmp}/mac-security.XXXXXX")
-  else
-    OUTDIR="$HOME/Desktop/mac-security-$(date +%Y%m%d-%H%M%S)"
+emit_findings() {
+  local report_file="$1"
+
+  if grep -q '^FILEVAULT: FileVault is Off' "$report_file"; then
+    finding CRIT security "FileVault is off — the boot volume is not encrypted"
+  elif grep -q '^FILEVAULT: FileVault is On' "$report_file"; then
+    finding INFO security "FileVault is on"
   fi
-fi
 
-mkdir -p "$OUTDIR"
-REPORT="$OUTDIR/report.txt"
+  if grep -qi '^SIP: .*disabled' "$report_file"; then
+    finding CRIT security "System Integrity Protection (SIP) is disabled"
+  elif grep -qi '^SIP: .*enabled' "$report_file"; then
+    finding INFO security "System Integrity Protection (SIP) is enabled"
+  fi
 
-section() {
-  echo
-  echo "============================================================"
-  echo "$1"
-  echo "============================================================"
+  if grep -q '^GATEKEEPER: assessments disabled' "$report_file"; then
+    finding WARN security "Gatekeeper assessments are disabled — unsigned apps run without prompting"
+  elif grep -q '^GATEKEEPER: assessments enabled' "$report_file"; then
+    finding INFO security "Gatekeeper assessments are enabled"
+  fi
+
+  local xv
+  xv=$(grep -oE '^XPROTECT_VERSION: .+' "$report_file" | head -1 | cut -d' ' -f2- || true)
+  [[ -n "$xv" ]] && finding INFO security "XProtect definitions version: $xv"
+
+  if grep -qi '^FIREWALL_STATE: .*disabled' "$report_file"; then
+    finding WARN network "application firewall is disabled"
+  elif grep -qi '^FIREWALL_STATE: .*enabled' "$report_file"; then
+    finding INFO network "application firewall is enabled"
+  fi
+  if grep -qi '^FIREWALL_STEALTH: .*disabled' "$report_file"; then
+    finding INFO network "firewall stealth mode is off — the Mac answers pings and probe packets"
+  fi
+
+  # System-wide non-loopback TCP ports (from netstat, which sees root daemons
+  # unlike unprivileged lsof).
+  if grep -q '^OPEN_TCP_PORT: 22$' "$report_file"; then
+    finding WARN network "Remote Login (SSH) is on — port 22 is listening on non-loopback interfaces"
+  fi
+  if grep -q '^OPEN_TCP_PORT: 5900$' "$report_file"; then
+    finding WARN network "Screen Sharing / VNC is on — port 5900 is listening on non-loopback interfaces"
+  fi
+  if grep -q '^OPEN_TCP_PORT: 3283$' "$report_file"; then
+    finding WARN network "Remote Management (ARD) is on — port 3283 is listening on non-loopback interfaces"
+  fi
+  if grep -q '^OPEN_TCP_PORT: 445$' "$report_file"; then
+    finding WARN network "File Sharing (SMB) is on — port 445 is listening on non-loopback interfaces"
+  fi
+  if grep -q '^OPEN_TCP_PORT: 548$' "$report_file"; then
+    finding WARN network "File Sharing (AFP) is on — port 548 is listening on non-loopback interfaces"
+  fi
+
+  local wildcard_n
+  wildcard_n=$(grep -c '^USER_WILDCARD_LISTEN: ' "$report_file" || true)
+  if (( wildcard_n > 0 )); then
+    finding INFO network "${wildcard_n} third-party user process(es) listening on all interfaces (*:port) — review USER_WILDCARD_LISTEN lines"
+  fi
+
+  local autologin
+  autologin=$(grep -oE '^AUTOLOGIN: .+' "$report_file" | head -1 | cut -d' ' -f2- || true)
+  if [[ -n "$autologin" && "$autologin" != "not-set" ]]; then
+    finding WARN security "automatic login is enabled for user '$autologin' — anyone can boot straight in"
+  fi
+
+  if grep -qE '^GUEST: (1|true|yes)$' "$report_file"; then
+    finding WARN security "guest account is enabled"
+  fi
+
+  if grep -q '^SCREENSAVER_ASKPASSWORD: 0' "$report_file"; then
+    finding WARN security "no password is required after sleep or the screensaver"
+  fi
+
+  local admins nadmins
+  admins=$(grep -oE '^ADMINS: .+' "$report_file" | head -1 | cut -d' ' -f2- || true)
+  if [[ -n "$admins" && "$admins" != "unknown" ]]; then
+    nadmins=$(echo "$admins" | wc -w | tr -d ' ')
+    finding INFO security "${nadmins} admin user(s): ${admins}"
+  fi
+
+  # Persistence spot-check results from lib-assess.sh.
+  local unsigned adhoc adhoc_brew unreadable missing temp_path scripts_n capped line name prog
+  unsigned=$(grep -c '|UNSIGNED$' "$report_file" || true)
+  adhoc=$(grep -c '|ADHOC$' "$report_file" || true)
+  adhoc_brew=$(grep -c '|ADHOC-BREW$' "$report_file" || true)
+  unreadable=$(grep -c '|UNREADABLE$' "$report_file" || true)
+  missing=$(grep -c '|MISSING$' "$report_file" || true)
+  temp_path=$(grep -c '|TEMP-PATH$' "$report_file" || true)
+  scripts_n=$(grep -c '|SCRIPT$' "$report_file" || true)
+  capped=$(grep -c '|CAPPED-AT-100$' "$report_file" || true)
+
+  if (( scripts_n > 0 )); then
+    finding INFO startup "${scripts_n} persistence item(s) run scripts (expected to be unsigned; verify target paths in report)"
+  fi
+  if (( adhoc_brew > 0 )); then
+    finding INFO startup "${adhoc_brew} Homebrew persistence binary(ies) use linker ad-hoc signatures (expected for brew services)"
+  fi
+
+  if (( unsigned > 0 )); then
+    while IFS= read -r line; do
+      name=$(echo "$line" | cut -d'|' -f2)
+      prog=$(echo "$line" | cut -d'|' -f3)
+      finding --suggest "investigate_startup_items" WARN startup "unsigned binary in persistence item $name: $prog"
+    done < <(grep '|UNSIGNED$' "$report_file" | head -5)
+    (( unsigned > 5 )) && finding WARN startup "...and $((unsigned - 5)) more unsigned persistence item(s) — see report"
+  fi
+  if (( adhoc > 0 )); then
+    while IFS= read -r line; do
+      name=$(echo "$line" | cut -d'|' -f2)
+      prog=$(echo "$line" | cut -d'|' -f3)
+      finding --suggest "investigate_startup_items" WARN startup "ad-hoc signed binary (no Apple/Developer ID authority) in persistence item $name: $prog"
+    done < <(grep '|ADHOC$' "$report_file" | head -5)
+    (( adhoc > 5 )) && finding WARN startup "...and $((adhoc - 5)) more ad-hoc signed persistence item(s) — see report"
+  fi
+  if (( unreadable > 0 )); then
+    while IFS= read -r line; do
+      name=$(echo "$line" | cut -d'|' -f2)
+      prog=$(echo "$line" | cut -d'|' -f3)
+      finding INFO startup "cannot verify signature of root-only persistence item $name: $prog (verify with: sudo codesign -v \"$prog\")"
+    done < <(grep '|UNREADABLE$' "$report_file" | head -5)
+    (( unreadable > 5 )) && finding INFO startup "...and $((unreadable - 5)) more unverifiable persistence item(s) — see report"
+  fi
+  if (( temp_path > 0 )); then
+    while IFS= read -r line; do
+      name=$(echo "$line" | cut -d'|' -f2)
+      prog=$(echo "$line" | cut -d'|' -f3)
+      finding --suggest "investigate_startup_items" WARN startup "persistence item $name runs from a temp path: $prog"
+    done < <(grep '|TEMP-PATH$' "$report_file" | head -5)
+  fi
+  if (( missing > 0 )); then
+    finding INFO startup "${missing} persistence item(s) point at missing binaries or scripts (stale entries)"
+  fi
+  if (( capped > 0 )); then
+    finding INFO startup "persistence assessment capped at 100 items — see full plist listing via investigate_startup_items"
+  fi
+  if (( unsigned == 0 && adhoc == 0 && temp_path == 0 && unreadable == 0 && capped == 0 )); then
+    finding INFO startup "all checked third-party persistence items are signed and in sane locations"
+  fi
 }
 
-JOBS_DIR=$(mktemp -d "${TMPDIR:-/tmp}/mac-diag-jobs.XXXXXX")
-trap 'rm -rf "$JOBS_DIR"' EXIT
-JOB_FILES=()
-JOB_PIDS=()
+print_interpretation() {
+  cat <<EOF
 
-# Runs each check concurrently in the background instead of sequentially.
-# The code-signing spot-check runs codesign/spctl per persistence item, so
-# it gets a larger budget; everything else is sub-second.
-run() {
-  local title="$1"
-  shift
+============================================================
+Suggested interpretation
+============================================================
 
-  local timeout_secs=20
-  case "$*" in
-    *lib-assess*) timeout_secs=60 ;;
-  esac
+1. CRIT findings first: FileVault off or SIP disabled means the machine's
+   baseline protections are down.
+2. Listening ports: a WARN for port 22/445/548/3283/5900 means that sharing
+   service is reachable beyond localhost — confirm you need it on.
+3. Unsigned, non-Homebrew ad-hoc, or temp-path persistence items are the
+   classic macOS persistence shape; investigate_startup_items gives the full
+   launch services picture.
+4. This audit is a snapshot of built-in controls, not a malware scan.
 
-  local outfile="$JOBS_DIR/${#JOB_FILES[@]}.txt"
-  JOB_FILES+=("$outfile")
-
-  echo "Running: $title" >&2
-  {
-    section "$title"
-    echo "\$ $*"
-    echo
-    timeout "$timeout_secs" "$@" 2>&1 | tail -n 400 || echo "Command timed out or failed: $*"
-  } > "$outfile" &
-  JOB_PIDS+=("$!")
+EOF
 }
 
-collect_jobs() {
-  local pid
-  for pid in "${JOB_PIDS[@]}"; do
-    wait "$pid" 2>/dev/null || true
-  done
-  local f
-  for f in "${JOB_FILES[@]}"; do
-    cat "$f" >> "$REPORT"
-  done
-}
-
-echo "Writing report to: $REPORT" >&2
-
-{
-  echo "macOS Security Audit Report"
-  echo "Generated: $(date)"
-  echo "Host: $(hostname)"
-  echo "User: $(whoami)"
-  echo
-  sw_vers
-} > "$REPORT"
+check_findings_fixture
+init_report "mac-security" "macOS Security Audit Report"
 
 # shellcheck disable=SC2016
 run "Core system protection (FileVault / SIP / Gatekeeper / XProtect)" \
@@ -140,9 +224,32 @@ run "Application firewall" \
     echo "FIREWALL_BLOCKALL: $($fw --getblockall 2>/dev/null || echo unknown)"
   '
 
+# netstat sees all listening TCP sockets system-wide (including root-owned
+# sshd/screensharingd/smbd), whereas unprivileged lsof attributes current-user
+# listeners to process names.
 # shellcheck disable=SC2016
 run "Sharing services: listening TCP ports" \
-  bash -c 'lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null | awk "NR>1 {print \$1, \$9}" | sort -u | sed "s/^/LISTEN: /" || echo "LISTEN: none"'
+  bash -c '
+    netstat -an -p tcp 2>/dev/null \
+      | awk "/LISTEN/ && \$4 !~ /^(127\\.|::1\\.|fe80:)/ {n=split(\$4,a,\".\"); if (a[n] ~ /^[0-9]+$/) print a[n]}" \
+      | sort -un \
+      | sed "s/^/OPEN_TCP_PORT: /" || true
+    lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null \
+      | awk "NR>1 {print \$1, \$9}" \
+      | sort -u \
+      | while read -r proc addr; do
+          [[ -z "$proc" ]] && continue
+          echo "LISTEN: $proc $addr"
+          case "$addr" in
+            \*:*|0.0.0.0:*|\[::\]:*)
+              case "$proc" in
+                ControlCe*|rapportd|sharingd) ;;
+                *) echo "USER_WILDCARD_LISTEN: $proc $addr" ;;
+              esac
+              ;;
+          esac
+        done || true
+  '
 
 # shellcheck disable=SC2016
 run "Account hygiene" \
@@ -157,144 +264,8 @@ run "Account hygiene" \
     echo "ADMINS: $admins"
   '
 
-# Spot-check third-party persistence items via the shared lib (also used by
-# mac-startup-items.sh --assess). Emits normalized ITEM_STATUS|... lines.
-run "Persistence items: code-signing spot-check" \
-  bash "$(dirname "$0")/lib-assess.sh"
+run --timeout 60 "Persistence items: code-signing spot-check" \
+  bash "$SCRIPT_DIR/lib-assess.sh"
 
 collect_jobs
-
-# Machine-readable findings, parsed only from the normalized KEY: lines.
-FINDINGS=$(
-  section "Machine-readable findings"
-
-  if grep -q '^FILEVAULT: FileVault is Off' "$REPORT"; then
-    finding CRIT security "FileVault is off — the boot volume is not encrypted"
-  elif grep -q '^FILEVAULT: FileVault is On' "$REPORT"; then
-    finding INFO security "FileVault is on"
-  fi
-
-  if grep -qi '^SIP: .*disabled' "$REPORT"; then
-    finding CRIT security "System Integrity Protection (SIP) is disabled"
-  elif grep -qi '^SIP: .*enabled' "$REPORT"; then
-    finding INFO security "System Integrity Protection (SIP) is enabled"
-  fi
-
-  if grep -q '^GATEKEEPER: assessments disabled' "$REPORT"; then
-    finding WARN security "Gatekeeper assessments are disabled — unsigned apps run without prompting"
-  elif grep -q '^GATEKEEPER: assessments enabled' "$REPORT"; then
-    finding INFO security "Gatekeeper assessments are enabled"
-  fi
-
-  xv=$(grep -oE '^XPROTECT_VERSION: .+' "$REPORT" | head -1 | cut -d' ' -f2- || true)
-  [[ -n "$xv" ]] && finding INFO security "XProtect definitions version: $xv"
-
-  if grep -qi '^FIREWALL_STATE: .*disabled' "$REPORT"; then
-    finding WARN network "application firewall is disabled"
-  elif grep -qi '^FIREWALL_STATE: .*enabled' "$REPORT"; then
-    finding INFO network "application firewall is enabled"
-  fi
-  if grep -qi '^FIREWALL_STEALTH: .*disabled' "$REPORT"; then
-    finding INFO network "firewall stealth mode is off — the Mac answers pings and probe packets"
-  fi
-
-  # Listening ports that map to sharing services.
-  if grep -qE '^LISTEN: .*:22$' "$REPORT"; then
-    finding WARN network "Remote Login (SSH) is on — something is listening on port 22"
-  fi
-  if grep -qE '^LISTEN: .+ :5900$' "$REPORT"; then
-    finding WARN network "Screen Sharing / VNC is on — a service is listening on port 5900"
-  fi
-  if grep -qE '^LISTEN: .+ :3283$' "$REPORT"; then
-    finding WARN network "Remote Management (ARD) is on — a service is listening on port 3283"
-  fi
-  if grep -qE '^LISTEN: .+ :548$' "$REPORT"; then
-    finding WARN network "File Sharing (AFP) is on — a service is listening on port 548"
-  fi
-
-  autologin=$(grep -oE '^AUTOLOGIN: .+' "$REPORT" | head -1 | cut -d' ' -f2- || true)
-  if [[ -n "$autologin" && "$autologin" != "not-set" ]]; then
-    finding WARN security "automatic login is enabled for user '$autologin' — anyone can boot straight in"
-  fi
-
-  if grep -qE '^GUEST: (1|true|yes)$' "$REPORT"; then
-    finding WARN security "guest account is enabled"
-  fi
-
-  if grep -q '^SCREENSAVER_ASKPASSWORD: 0' "$REPORT"; then
-    finding WARN security "no password is required after sleep or the screensaver"
-  fi
-
-  admins=$(grep -oE '^ADMINS: .+' "$REPORT" | head -1 | cut -d' ' -f2- || true)
-  if [[ -n "$admins" && "$admins" != "unknown" ]]; then
-    nadmins=$(echo "$admins" | wc -w | tr -d ' ')
-    finding INFO security "${nadmins} admin user(s): ${admins}"
-  fi
-
-  # Persistence spot-check results.
-  unsigned=$(grep -c '|UNSIGNED$' "$REPORT" || true)
-  unreadable=$(grep -c '|UNREADABLE$' "$REPORT" || true)
-  missing=$(grep -c '|MISSING$' "$REPORT" || true)
-  temp_path=$(grep -c '|TEMP-PATH$' "$REPORT" || true)
-  scripts_n=$(grep -c '|SCRIPT$' "$REPORT" || true)
-
-  if (( scripts_n > 0 )); then
-    finding INFO startup "${scripts_n} persistence item(s) run unsigned scripts (expected for .sh; verify they are yours)"
-  fi
-
-  if (( unsigned > 0 )); then
-    while IFS= read -r line; do
-      name=$(echo "$line" | cut -d'|' -f2)
-      prog=$(echo "$line" | cut -d'|' -f3)
-      finding --suggest "investigate_startup_items" WARN startup "unsigned binary in persistence item $name: $prog"
-    done < <(grep '|UNSIGNED$' "$REPORT" | head -5)
-    (( unsigned > 5 )) && finding WARN startup "...and $((unsigned - 5)) more unsigned persistence item(s) — see report"
-  fi
-  if (( unreadable > 0 )); then
-    while IFS= read -r line; do
-      name=$(echo "$line" | cut -d'|' -f2)
-      prog=$(echo "$line" | cut -d'|' -f3)
-      finding INFO startup "cannot verify signature of root-only persistence item $name: $prog (verify with: sudo codesign -v $prog)"
-    done < <(grep '|UNREADABLE$' "$REPORT" | head -5)
-    (( unreadable > 5 )) && finding INFO startup "...and $((unreadable - 5)) more unverifiable persistence item(s) — see report"
-  fi
-  if (( temp_path > 0 )); then
-    while IFS= read -r line; do
-      name=$(echo "$line" | cut -d'|' -f2)
-      prog=$(echo "$line" | cut -d'|' -f3)
-      finding --suggest "investigate_startup_items" WARN startup "persistence item $name runs from a temp path: $prog"
-    done < <(grep '|TEMP-PATH$' "$REPORT" | head -5)
-  fi
-  if (( missing > 0 )); then
-    finding INFO startup "${missing} persistence item(s) point at missing binaries (stale entries)"
-  fi
-  if (( unsigned == 0 && temp_path == 0 && unreadable == 0 )); then
-    finding INFO startup "all checked third-party persistence items are signed and in sane locations"
-  fi
-)
-printf '%s
-' "$FINDINGS" >> "$REPORT"
-
-cat <<EOF | tee -a "$REPORT" >/dev/null
-
-============================================================
-Suggested interpretation
-============================================================
-
-1. CRIT findings first: FileVault off or SIP disabled means the machine's
-   baseline protections are down.
-2. Listening ports: a WARN for port 22/5900/3283/548 only means the service
-   is on — check whether the user actually needs it.
-3. Unsigned or temp-path persistence items are the classic macOS malware
-   shape; investigate_startup_items gives the full launch services picture.
-4. This audit is a snapshot of built-in controls, not a malware scan.
-
-EOF
-
-if [[ "$STDOUT_MODE" -eq 1 ]]; then
-  cat "$REPORT"
-else
-  echo "Done."
-  echo "Report saved to:"
-  echo "$REPORT"
-fi
+finish_report

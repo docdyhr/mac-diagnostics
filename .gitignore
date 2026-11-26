@@ -3,6 +3,7 @@
 .LSOverride
 
 # Generated diagnostic reports / logs
+mac-*-20[0-9][0-9][0-9][0-9][0-9][0-9]-*/
 mac-sleep-investigation-*/
 mac-startup-items-*/
 mac-crashes-*/
@@ -10,7 +11,16 @@ mac-battery-*/
 mac-cpu-memory-*/
 mac-disk-health-*/
 mac-network-*/
+mac-network-addons-*/
 mac-quick-health-*/
+mac-security-*/
+mac-backup-*/
+mac-storage-*/
+mac-wifi-*/
+mac-software-update-*/
+mac-mcp-servers-*/
+mac-node-packages-*/
+mac-node-update-*/
 *.log
 *.tmp
 
