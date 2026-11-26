@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.7.0] — 2026-11-27
+
 ### Added
 - **Shared shell library (`lib-common.sh`) and portable timeouts** — extracts
   common report initialization, temp-directory cleanup, concurrent job
@@ -369,7 +371,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   240 s timeout and 500 KB output cap.
 - Top-level `mac-sleep-investigate.sh` for backwards-compatible invocation.
 
-[Unreleased]: https://github.com/docdyhr/mac-diagnostics/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/docdyhr/mac-diagnostics/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/docdyhr/mac-diagnostics/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/docdyhr/mac-diagnostics/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/docdyhr/mac-diagnostics/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/docdyhr/mac-diagnostics/compare/v0.4.0...v0.5.0

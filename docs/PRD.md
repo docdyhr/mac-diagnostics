@@ -1,7 +1,7 @@
 # Product Requirements Document — mac-diagnostics
 
 Status: living document · Last updated: 2026-11-26
-Current shipped version: 0.6.1 (2026-11-26)
+Current shipped version: 0.7.0 (2026-11-27)
 
 ---
 
