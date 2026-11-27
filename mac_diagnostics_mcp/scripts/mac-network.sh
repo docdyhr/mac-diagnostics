@@ -48,6 +48,10 @@ emit_findings() {
 
   if [[ "$loss_1111" == "100.0% packet loss" && "$loss_8888" == "100.0% packet loss" ]]; then
     finding CRIT network "no outbound connectivity — 100% packet loss to both 1.1.1.1 and 8.8.8.8"
+  elif [[ ( "$loss_1111" == "0.0% packet loss" && "$loss_8888" == "100.0% packet loss" ) || ( "$loss_8888" == "0.0% packet loss" && "$loss_1111" == "100.0% packet loss" ) ]]; then
+    # One target perfectly reachable, the other completely dark: that is a
+    # filter (firewall, captive network, ISP or VPN policy), not a bad link.
+    finding WARN network "one ping target is fully reachable and the other fully blocked (1.1.1.1: ${loss_1111}, 8.8.8.8: ${loss_8888}) — ICMP or route filtering, not link quality"
   elif [[ "$loss_1111" == "0.0% packet loss" && ( -z "$loss_8888" || "$loss_8888" == "0.0% packet loss" ) ]]; then
     finding INFO network "outbound connectivity OK (0% packet loss to 1.1.1.1)"
   elif [[ -n "$pct_1111" || -n "$pct_8888" ]]; then
@@ -334,19 +338,23 @@ run --timeout 15 "Wi-Fi interface summary" \
   bash -c '
     dev=$(networksetup -listallhardwareports 2>/dev/null | awk "/Hardware Port: Wi-Fi/{getline; print \$2; exit}")
     if [[ -n "$dev" ]]; then
-      ipconfig getsummary "$dev" 2>/dev/null | head -35 || networksetup -getinfo "Wi-Fi" 2>/dev/null || echo "Wi-Fi info unavailable"
+      out=$(ipconfig getsummary "$dev" 2>/dev/null | head -35 || true)
+      [[ -z "$out" ]] && out=$(networksetup -getinfo "Wi-Fi" 2>/dev/null || true)
+      echo "${out:-Wi-Fi info unavailable}"
     else
       echo "No Wi-Fi interface found"
     fi
   '
 
 run --timeout 15 "Active ESTABLISHED connections (with owning process)" \
-  bash -c "lsof -nP -iTCP -sTCP:ESTABLISHED 2>/dev/null | head -40 || netstat -an | grep -i established | head -30"
+  bash -c "out=\$(lsof -nP -iTCP -sTCP:ESTABLISHED 2>/dev/null | head -40); if [[ -n \"\$out\" ]]; then echo \"\$out\"; else netstat -an | grep -i established | head -30; fi"
 
 # shellcheck disable=SC2016
 run --timeout 15 "User processes with port-53 (DNS) sockets" \
   bash -c '
-    procs=$(lsof -nP -iUDP:53 -iTCP:53 2>/dev/null | awk "NR>1 {print \$1}" | sort -u | head -10 || true)
+    # This script runs its own nslookup/dig probes concurrently; their client
+    # sockets (and the system resolver) are not a bypass, so exclude them.
+    procs=$(lsof -nP -iUDP:53 -iTCP:53 2>/dev/null | awk "NR>1 {print \$1}" | grep -vxE "nslookup|dig|host|mDNSResp.*|lsof" | sort -u | head -10 || true)
     if [[ -n "$procs" ]]; then
       echo "$procs" | sed "s/^/PORT53_PROC: /"
     else

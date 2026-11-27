@@ -10,6 +10,7 @@ source "$SCRIPT_DIR/lib-common.sh"
 # The optional assessment here is forced by --assess, not --deep.
 SKIP_FORCE_HINT="--assess"
 ASSESS=0
+LOGIN_ITEMS=0
 
 usage() {
   cat <<EOF
@@ -24,6 +25,8 @@ Options:
   --out PATH     Output folder (default: timestamped on Desktop)
   --stdout       Print report to stdout when done (used by MCP server)
   --assess       Also code-signing spot-check third-party persistence items
+  --login-items  Also list login items via System Events (raises a macOS
+                 Automation permission prompt the first time)
   -h, --help     Show help
 EOF
 }
@@ -33,6 +36,7 @@ while [[ $# -gt 0 ]]; do
     --out) OUTDIR="$2"; shift 2 ;;
     --stdout) STDOUT_MODE=1; shift ;;
     --assess) ASSESS=1; shift ;;
+    --login-items) LOGIN_ITEMS=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown option: $1"; usage; exit 1 ;;
   esac
@@ -60,59 +64,7 @@ emit_findings() {
 
   # Assessment results (present when --assess ran).
   if grep -q '^ITEM_STATUS|' "$report_file"; then
-    local unsigned adhoc adhoc_brew unreadable temp_path missing scripts_n capped line name prog
-    unsigned=$(grep -c '|UNSIGNED$' "$report_file" || true)
-    adhoc=$(grep -c '|ADHOC$' "$report_file" || true)
-    adhoc_brew=$(grep -c '|ADHOC-BREW$' "$report_file" || true)
-    unreadable=$(grep -c '|UNREADABLE$' "$report_file" || true)
-    temp_path=$(grep -c '|TEMP-PATH$' "$report_file" || true)
-    missing=$(grep -c '|MISSING$' "$report_file" || true)
-    scripts_n=$(grep -c '|SCRIPT$' "$report_file" || true)
-    capped=$(grep -c '|CAPPED-AT-100$' "$report_file" || true)
-
-    if (( scripts_n > 0 )); then
-      finding INFO startup "${scripts_n} persistence item(s) run scripts (expected to be unsigned; verify target paths in report)"
-    fi
-    if (( adhoc_brew > 0 )); then
-      finding INFO startup "${adhoc_brew} Homebrew persistence binary(ies) use linker ad-hoc signatures (expected for brew services)"
-    fi
-    if (( unsigned > 0 )); then
-      while IFS= read -r line; do
-        name=$(echo "$line" | cut -d'|' -f2)
-        prog=$(echo "$line" | cut -d'|' -f3)
-        finding WARN startup "unsigned binary in persistence item $name: $prog"
-      done < <(grep '|UNSIGNED$' "$report_file" | head -5)
-      (( unsigned > 5 )) && finding WARN startup "...and $((unsigned - 5)) more unsigned persistence item(s) — see report"
-    fi
-    if (( adhoc > 0 )); then
-      while IFS= read -r line; do
-        name=$(echo "$line" | cut -d'|' -f2)
-        prog=$(echo "$line" | cut -d'|' -f3)
-        finding WARN startup "ad-hoc signed binary (no Apple/Developer ID authority) in persistence item $name: $prog"
-      done < <(grep '|ADHOC$' "$report_file" | head -5)
-      (( adhoc > 5 )) && finding WARN startup "...and $((adhoc - 5)) more ad-hoc signed persistence item(s) — see report"
-    fi
-    if (( unreadable > 0 )); then
-      while IFS= read -r line; do
-        name=$(echo "$line" | cut -d'|' -f2)
-        prog=$(echo "$line" | cut -d'|' -f3)
-        finding INFO startup "cannot verify signature of root-only persistence item $name: $prog (verify with: sudo codesign -v \"$prog\")"
-      done < <(grep '|UNREADABLE$' "$report_file" | head -5)
-      (( unreadable > 5 )) && finding INFO startup "...and $((unreadable - 5)) more unverifiable persistence item(s) — see report"
-    fi
-    if (( temp_path > 0 )); then
-      while IFS= read -r line; do
-        name=$(echo "$line" | cut -d'|' -f2)
-        prog=$(echo "$line" | cut -d'|' -f3)
-        finding WARN startup "persistence item $name runs from a temp path: $prog"
-      done < <(grep '|TEMP-PATH$' "$report_file" | head -5)
-    fi
-    if (( missing > 0 )); then
-      finding INFO startup "${missing} persistence item(s) point at missing binaries or scripts (stale entries)"
-    fi
-    if (( unsigned == 0 && adhoc == 0 && temp_path == 0 && unreadable == 0 && capped == 0 )); then
-      finding INFO startup "all checked third-party persistence items are signed and in sane locations"
-    fi
+    emit_persistence_findings "$report_file"
   fi
 }
 
@@ -140,7 +92,7 @@ init_report "mac-startup-items" "macOS Startup Items Diagnostic Report"
 # shellcheck disable=SC2016
 run "Startup inventory counts" \
   bash -c '
-    tp=$(launchctl list 2>/dev/null | grep -viE "com\.apple|^PID|^-" | grep -c . || true)
+    tp=$(launchctl list 2>/dev/null | awk "NR > 1 && \$3 !~ /(^|\\.)com\\.apple\\./" | wc -l | tr -d " ")
     ua=$(find "$HOME/Library/LaunchAgents" -maxdepth 1 -type f -name "*.plist" 2>/dev/null | wc -l | tr -d " ")
     sa=$(find /Library/LaunchAgents -maxdepth 1 -type f -name "*.plist" 2>/dev/null | wc -l | tr -d " ")
     sd=$(find /Library/LaunchDaemons -maxdepth 1 -type f -name "*.plist" 2>/dev/null | wc -l | tr -d " ")
@@ -152,26 +104,34 @@ run "Startup inventory counts" \
 
 run "All running launchctl services" launchctl list
 
-run "Non-Apple user services" \
-  bash -c "launchctl list | grep -viE 'com\\.apple|^PID|^-' | sort"
+run "Non-Apple launch services (loaded)" \
+  bash -c "$NON_APPLE_LAUNCHCTL_CMD"
 
 run "User LaunchAgents (files)" \
-  bash -c "find ~/Library/LaunchAgents -maxdepth 1 -type f -name '*.plist' -print 2>/dev/null | sort || echo 'None'"
+  bash -c "find ~/Library/LaunchAgents -maxdepth 1 -type f -name '*.plist' -print 2>/dev/null | sort | grep . || echo 'None'"
 
 run "System LaunchAgents (files)" \
-  bash -c "find /Library/LaunchAgents -maxdepth 1 -type f -name '*.plist' -print 2>/dev/null | sort || echo 'None'"
+  bash -c "find /Library/LaunchAgents -maxdepth 1 -type f -name '*.plist' -print 2>/dev/null | sort | grep . || echo 'None'"
 
 run "System LaunchDaemons (files)" \
-  bash -c "find /Library/LaunchDaemons -maxdepth 1 -type f -name '*.plist' -print 2>/dev/null | sort || echo 'None'"
+  bash -c "find /Library/LaunchDaemons -maxdepth 1 -type f -name '*.plist' -print 2>/dev/null | sort | grep . || echo 'None'"
 
-run "Login items (System Events)" \
-  osascript -e 'tell application "System Events" to get name of every login item'
+# Asking System Events raises a macOS Automation permission prompt and then
+# blocks until the timeout when nobody answers it, so it runs only on request
+# (its own flag: --assess is on by default in the MCP tool).
+if (( LOGIN_ITEMS )); then
+  run --timeout 15 "Login items (System Events)" \
+    osascript -e 'tell application "System Events" to get name of every login item'
+else
+  echo "LOGIN_ITEMS: not listed — pass --login-items (login_items=true) to query System Events (may raise an Automation prompt)" > "$JOBS_DIR/login-items.txt"
+  append_job_section "Login items (System Events)" "(not queried)" "$JOBS_DIR/login-items.txt"
+fi
 
 run "Startup system profiler" \
   system_profiler SPStartupItemDataType
 
 run "Processes often responsible for keeping Macs awake" \
-  bash -c "ps aux | grep -Ei 'docker|ollama|lm studio|lms|chrome|brave|firefox|zed|code|backup|rsync|tailscale|parallels|vmware|utm|zoom|teams|spotify|node|python|mcp' | grep -v grep || echo 'None found'"
+  bash -c "$KEEP_AWAKE_PS_CMD"
 
 if (( ASSESS )); then
   run --timeout 60 "Persistence items: code-signing spot-check" \

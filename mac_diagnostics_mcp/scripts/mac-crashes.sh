@@ -40,7 +40,8 @@ while [[ $# -gt 0 ]]; do
 done
 
 since_epoch() {
-  local s="$1"
+  local s
+  s=$(normalize_timestamp "$1")
   if [[ "$s" =~ ^([0-9]+)([smhd])$ ]]; then
     local n="${BASH_REMATCH[1]}" unit="${BASH_REMATCH[2]}"
     local secs="$n"
@@ -69,7 +70,7 @@ trend_scan() {
   local names="$JOBS_DIR/trend-names.txt"
   local hangs="$JOBS_DIR/trend-hangs.txt"
   : > "$names"; : > "$hangs"
-  local crash_total=0 panic_total=0 older_panics=0 oom_total=0 all_disk_artifacts=0
+  local crash_total=0 panic_total=0 older_panics=0 oom_total=0 fault_total=0 all_disk_artifacts=0
 
   local dir f base name mtime
   for dir in "${dirs[@]}"; do
@@ -82,14 +83,16 @@ trend_scan() {
       mtime=$(stat -f %m "$f" 2>/dev/null || echo 0)
       if (( cutoff > 0 && mtime < cutoff )); then
         case "$base" in
-          Kernel-*.ips|*.panic) older_panics=$((older_panics + 1)) ;;
+          Kernel-*.ips|panic-*.ips|*.panic) older_panics=$((older_panics + 1)) ;;
         esac
         continue
       fi
-      base="${base#ExcUserFault_}"
       case "$base" in
+        # Non-fatal guard / resource faults: the process kept running.
+        ExcUserFault_*) fault_total=$((fault_total + 1)) ;;
         JetsamEvent-*.ips) oom_total=$((oom_total + 1)) ;;
-        Kernel-*.ips|*.panic) panic_total=$((panic_total + 1)) ;;
+        # Apple Silicon (Monterey+) writes panic-full-*.ips / panic-base-*.ips.
+        Kernel-*.ips|panic-*.ips|*.panic) panic_total=$((panic_total + 1)) ;;
         *.ips)
           name="${base%-????-??-??-??????.ips}"
           echo "$name" >> "$names"; crash_total=$((crash_total + 1)) ;;
@@ -98,7 +101,9 @@ trend_scan() {
           name="${name%-????-??-??-??????.crash}"
           echo "$name" >> "$names"; crash_total=$((crash_total + 1)) ;;
         *_????-??-??-??????_*.diag)
-          if head -15 "$f" 2>/dev/null | grep -q Microstackshots; then
+          # Microstackshot .diag files also cover CPU-usage and disk-write
+          # resource reports; only "Event: hang" is a hang.
+          if grep -m1 -E '^Event:' "$f" 2>/dev/null | grep -qE '^Event:[[:space:]]+hang'; then
             name="${base%_????-??-??-??????_*.diag}"
             echo "$name" >> "$hangs"
           fi ;;
@@ -118,6 +123,7 @@ trend_scan() {
   echo "PANIC_WINDOW_COUNT: $panic_total"
   echo "OLDER_PANICS_ON_DISK: $older_panics"
   echo "OOM_EVENTS: $oom_total"
+  echo "NONFATAL_FAULTS: $fault_total"
   echo "HANG_TOTAL: $(wc -l < "$hangs" | tr -d ' ')"
   sort "$hangs" | uniq -c | sort -rn | head -10 | while read -r n app; do
     [[ -n "$app" ]] && echo "HANG: $app count=$n"
@@ -164,7 +170,7 @@ emit_findings() {
 
   oom=$(grep -oE '^OOM_EVENTS: [0-9]+' "$report_file" | grep -oE '[0-9]+$' | head -1 || true)
   if [[ "$oom" =~ ^[0-9]+$ ]] && (( oom > 0 )); then
-    finding --suggest "investigate_cpu_memory(since=1h)" WARN memory "${oom} memory-pressure kill report(s) (JetsamEvent files) in the last ${SINCE}"
+    finding --suggest "investigate_cpu_memory(since=\"1h\")" WARN memory "${oom} memory-pressure kill report(s) (JetsamEvent files) in the last ${SINCE}"
   fi
 
   htotal=$(grep -oE '^HANG_TOTAL: [0-9]+' "$report_file" | grep -oE '[0-9]+$' | head -1 || true)
@@ -179,8 +185,10 @@ emit_findings() {
     done < <(grep '^HANG: ' "$report_file" || true)
   fi
 
-  if [[ "${oom:-0}" == "0" ]] && grep -iE 'jetsam|out of memory' "$report_file" | grep -qvE '^(SKIPPED:|[$] )'; then
-    finding --suggest "investigate_cpu_memory(since=1h)" WARN memory "OOM/jetsam activity found in the log window — check memory pressure"
+  local faults
+  faults=$(grep -oE '^NONFATAL_FAULTS: [0-9]+' "$report_file" | grep -oE '[0-9]+$' | head -1 || true)
+  if [[ "$faults" =~ ^[0-9]+$ ]] && (( faults > 0 )); then
+    finding INFO crashes "${faults} non-fatal fault report(s) (ExcUserFault) in the last ${SINCE} — not counted as crashes"
   fi
 }
 
@@ -204,17 +212,17 @@ EOF
 check_findings_fixture
 init_report "mac-crashes" "macOS Crash / Panic Diagnostic Report" "Since: $SINCE"
 
-LOG_TIME_ARGS=(--last "$SINCE")
+set_log_time_args "$SINCE"
 
 run "Recent user app crash reports (file listing)" \
-  bash -c "find ~/Library/Logs/DiagnosticReports -maxdepth 1 \( -name '*.crash' -o -name '*.ips' \) -print 2>/dev/null | sort -r | head -20 || echo 'None found'"
+  bash -c "out=\$(find ~/Library/Logs/DiagnosticReports -maxdepth 1 \( -name '*.crash' -o -name '*.ips' \) -print 2>/dev/null | sort -r | head -20); echo \"\${out:-None found}\""
 
 run "Recent system crash/panic reports" \
-  bash -c "find /Library/Logs/DiagnosticReports -maxdepth 1 \( -name '*.panic' -o -name '*.crash' -o -name 'Kernel-*.ips' \) -print 2>/dev/null | sort -r | head -20 || echo 'None or no access'"
+  bash -c "out=\$(find /Library/Logs/DiagnosticReports -maxdepth 1 \( -name '*.panic' -o -name '*.crash' -o -name 'Kernel-*.ips' -o -name 'panic-*.ips' \) -print 2>/dev/null | sort -r | head -20); echo \"\${out:-None or no access}\""
 
 # shellcheck disable=SC2016
 run "Most recent user crash reports (first 40 lines each)" \
-  bash -c 'find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 1 \( -name "*.crash" -o -name "*.ips" \) -print 2>/dev/null | sort -r | head -3 | while read -r f; do echo "--- $f ---"; head -40 "$f" | cut -c1-500; echo; done || echo "No recent crashes"'
+  bash -c 'files=$(find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 1 \( -name "*.crash" -o -name "*.ips" \) ! -name "ExcUserFault_*" ! -name "JetsamEvent-*" -print 2>/dev/null | sort -r | head -3); if [[ -z "$files" ]]; then echo "No recent crashes"; else while read -r f; do echo "--- $f ---"; head -40 "$f" | cut -c1-500; echo; done <<< "$files"; fi'
 
 CUTOFF=$(since_epoch "$SINCE")
 TREND_OUT="$JOBS_DIR/trend.out"
@@ -224,11 +232,18 @@ trend_scan "$CUTOFF" > "$TREND_OUT"
   cat "$TREND_OUT"
 } >> "$REPORT"
 
-disk_artifacts=$(grep -oE '^DISK_ARTIFACTS_TOTAL: [0-9]+' "$TREND_OUT" | grep -oE '[0-9]+$' | head -1 || echo 0)
+# Gate on reports INSIDE the window: DISK_ARTIFACTS_TOTAL counts every report
+# ever written (Retired included), which is non-zero on practically every Mac.
+trend_n() {
+  local v
+  v=$(grep -oE "^$1: [0-9]+" "$TREND_OUT" | grep -oE '[0-9]+$' | head -1 || true)
+  echo "${v:-0}"
+}
+in_window=$(( $(trend_n APP_CRASH_TOTAL) + $(trend_n PANIC_WINDOW_COUNT) + $(trend_n OOM_EVENTS) + $(trend_n HANG_TOTAL) ))
 RUN_LOG_SHOW=0
 (( DEEP )) && RUN_LOG_SHOW=1
-(( disk_artifacts > 0 )) && RUN_LOG_SHOW=1
-echo "log-show gate: RUN_LOG_SHOW=$RUN_LOG_SHOW (disk_artifacts=$disk_artifacts deep=$DEEP)" >&2
+(( in_window > 0 )) && RUN_LOG_SHOW=1
+echo "log-show gate: RUN_LOG_SHOW=$RUN_LOG_SHOW (in_window=$in_window deep=$DEEP)" >&2
 
 if (( RUN_LOG_SHOW )); then
   run --timeout 35 "Crash / exception events from unified log" \

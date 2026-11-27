@@ -141,7 +141,7 @@ run --timeout 35 "Battery details and health (ioreg + system_profiler)" \
     echo "$sp" | head -120
   '
 
-run "Thermal state" pmset -g thermlog
+run "Thermal state" bash -c "$THERMAL_STATE_CMD"
 
 run "Recent battery / charging events (pmset log)" \
   bash -c "pmset -g log | grep -Ei 'charge|battery|ac power|dc power|thermal|sleep|wake' | tail -100"

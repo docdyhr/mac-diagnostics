@@ -7,18 +7,19 @@ source "$SCRIPT_DIR/lib-findings.sh"
 # shellcheck source=mac_diagnostics_mcp/scripts/lib-common.sh
 source "$SCRIPT_DIR/lib-common.sh"
 
+DEEP=0
+
 # mac-storage.sh — what is actually consuming the boot volume.
 #
-# Answers "the disk is 92% full — full of what?": overall usage, purgeable
-# space, local snapshots, and a bounded du of the usual heavy directories.
+# Answers "the disk is 92% full — full of what?": overall usage of the
+# data volume, local snapshots, and a bounded du of the usual heavy directories.
 # Findings parse only normalized KEY: lines, never prose.
 
 usage() {
   cat <<EOF
 mac-storage.sh
 
-Storage breakdown: overall usage, purgeable space, local Time Machine
-snapshots, and the size of the usual heavyweight directories (Xcode
+Storage breakdown: overall usage, local Time Machine snapshots, and the size of the usual heavyweight directories (Xcode
 DerivedData, simulators, Docker, caches, iOS backups, Downloads).
 
 Usage:
@@ -27,6 +28,7 @@ Usage:
 Options:
   --out PATH       Output folder
   --stdout         Print report to stdout when done (used by MCP server)
+  --deep           Also size app containers (may raise privacy prompts)
   -h, --help       Show help
 EOF
 }
@@ -35,6 +37,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --out) OUTDIR="$2"; shift 2 ;;
     --stdout) STDOUT_MODE=1; shift ;;
+    --deep) DEEP=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown option: $1"; usage; exit 1 ;;
   esac
@@ -43,20 +46,21 @@ done
 emit_findings() {
   local report_file="$1"
 
-  local pct purge snaps line path mb gb
+  local pct snaps line path mb gb
   pct=$(grep -oE '^BOOT_PCT: [0-9]+' "$report_file" | grep -oE '[0-9]+' | head -1 || true)
   if [[ "$pct" =~ ^[0-9]+$ ]]; then
     if (( pct >= 95 )); then
-      finding --suggest "investigate_disk(verbose=true)" CRIT disk "boot volume / is ${pct}% full"
+      finding --suggest "investigate_disk(verbose=true)" CRIT disk "boot data volume is ${pct}% full"
     elif (( pct >= 85 )); then
-      finding WARN disk "boot volume / is ${pct}% full"
+      finding WARN disk "boot data volume is ${pct}% full"
     else
-      finding INFO disk "boot volume / is ${pct}% full"
+      finding INFO disk "boot data volume is ${pct}% full"
     fi
   fi
 
-  purge=$(grep -oE '^PURGEABLE_GB: [0-9.]+' "$report_file" | grep -oE '[0-9.]+' | head -1 || true)
-  [[ -n "$purge" ]] && finding INFO disk "${purge} GB is purgeable (snapshots, caches — macOS reclaims it under pressure)"
+  if grep -q '^SKIPPED: ' "$report_file"; then
+    finding INFO storage "app container folders not measured — re-run with deep=true (may raise macOS privacy prompts)"
+  fi
 
   snaps=$(grep -oE '^LOCAL_SNAPSHOTS: [0-9]+' "$report_file" | grep -oE '[0-9]+' | head -1 || true)
   if [[ "$snaps" =~ ^[0-9]+$ ]] && (( snaps > 5 )); then
@@ -84,8 +88,8 @@ print_interpretation() {
 Suggested interpretation
 ============================================================
 
-1. Purgeable space is not wasted space — macOS reclaims it automatically.
-   Only non-purgeable usage matters for "disk full" problems.
+1. Local snapshots and caches are reclaimed by macOS under pressure; the
+   heavy directories below are what you can clean up deliberately.
 2. Xcode DerivedData, CoreSimulator, and Docker are the classic safe
    cleanups; iOS backups (MobileSync) and Downloads are user judgment calls.
 3. For what is consuming space *right now* (growth rate), re-run with
@@ -97,17 +101,19 @@ EOF
 check_findings_fixture
 init_report "mac-storage" "macOS Storage Breakdown Report"
 
-# Overall usage and purgeable space.
+# Overall usage of the boot DATA volume (`/` is the sealed system snapshot
+# on APFS). `diskutil info` no longer prints a purgeable figure, so none is
+# reported rather than a permanent "unknown".
+BOOT_VOL=$(boot_data_volume)
+BOOT_PCT=$(boot_disk_pct)
 # shellcheck disable=SC2016
-run "Overall usage and purgeable space" \
+run "Overall usage" \
   bash -c '
-    pct=$(df -H / | awk "NR==2 {gsub(/%/, \"\", \$5); print \$5}")
-    echo "BOOT_PCT: ${pct:-unknown}"
-    purge=$(diskutil info / 2>/dev/null | grep -oE "\([0-9.]+ GB purgeable\)" | grep -oE "[0-9.]+" | head -1 || true)
-    echo "PURGEABLE_GB: ${purge:-unknown}"
+    df -H "$1"
+    echo "BOOT_PCT: $2"
     snaps=$(tmutil listlocalsnapshots / 2>/dev/null | grep -c "com.apple.TimeMachine" || true)
     echo "LOCAL_SNAPSHOTS: $snaps"
-  '
+  ' _ "$BOOT_VOL" "$BOOT_PCT"
 
 # The usual heavyweight directories. Each emits CONSUMER_MB: <path> <mb>.
 # du gets a per-directory timeout via portable run_with_timeout: one slow
@@ -116,11 +122,16 @@ run "Overall usage and purgeable space" \
 run --timeout 80 "Heavy directories (du, bounded)" \
   bash -c '
     source "$1/lib-common.sh"
+    extra=()
+    # App containers are TCC-protected ("access data from other apps"
+    # prompts on Sonoma+), so they are measured only on request.
+    if [[ "$2" == 1 ]]; then
+      extra=("$HOME/Library/Containers" "$HOME/Library/Group Containers")
+    fi
     for d in "$HOME/Library/Caches" \
              "$HOME/Library/Developer/Xcode/DerivedData" \
              "$HOME/Library/Developer/CoreSimulator" \
-             "$HOME/Library/Containers" \
-             "$HOME/Library/Group Containers" \
+             ${extra[@]+"${extra[@]}"} \
              "$HOME/Library/Application Support/Docker" \
              "$HOME/Library/Application Support/MobileSync/Backup" \
              "$HOME/Downloads" \
@@ -130,7 +141,12 @@ run --timeout 80 "Heavy directories (du, bounded)" \
         echo "CONSUMER_MB: $d ${mb:-unknown}"
       fi
     done
-  ' _ "$SCRIPT_DIR"
+  ' _ "$SCRIPT_DIR" "$DEEP"
+
+if (( ! DEEP )); then
+  skip_check "App container sizes (~/Library/Containers, Group Containers)"
+fi
 
 collect_jobs
+print_skipped_checks >> "$REPORT"
 finish_report

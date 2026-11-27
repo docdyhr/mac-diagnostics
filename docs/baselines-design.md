@@ -65,7 +65,7 @@ the state dir.
   "params": {"since": "12h"},
   "status": "warn",
   "findings": [
-    {"severity": "WARN", "domain": "disk", "detail": "boot volume / is 92% full"}
+    {"severity": "WARN", "domain": "disk", "detail": "boot data volume is 92% full"}
   ],
   "metrics": {"disk_pct": 92}
 }
@@ -92,7 +92,7 @@ key = (domain, mask_numbers(detail))
 ```
 
 `mask_numbers` replaces MAC addresses with `<mac>` and every run of digits
-with `#`, so "boot volume / is 90% full" (`WARN`) and "boot volume / is 96%
+with `#`, so "boot data volume is 90% full" (`WARN`) and "boot data volume is 96%
 full" (`CRIT`) share a key and diff as a *changed* finding (with
 `severity_change: "WARN -> CRIT"`) rather than one resolved plus one new.
 Exact unchanged findings cancel out 1-for-1 before masked pairing so multiple
@@ -107,7 +107,7 @@ Delta structure added to the tool result:
   "params_mismatch": false,
   "new": [...],
   "resolved": [...],
-  "changed": [{"key": "disk|boot volume / is #% full", "was": "boot volume / is 90% full", "now": "boot volume / is 96% full", "severity_change": "WARN -> CRIT"}],
+  "changed": [{"key": "disk|boot data volume is #% full", "was": "boot data volume is 90% full", "now": "boot data volume is 96% full", "severity_change": "WARN -> CRIT"}],
   "status_change": "warn -> crit"
 }
 ```

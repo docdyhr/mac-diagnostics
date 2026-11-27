@@ -57,6 +57,13 @@ emit_findings() {
     fi
   fi
 
+  if grep -q '^PYTHON_MISSING: 1' "$report_file"; then
+    finding WARN mcp "python3 is not available (or is the Command Line Tools stub) — MCP configs could not be parsed"
+  fi
+  if grep -q '^PYTHON_FAILED: ' "$report_file"; then
+    finding WARN mcp "MCP config parser failed or timed out — results are incomplete"
+  fi
+
   while IFS= read -r line; do
     finding WARN mcp "MCP config parse error in ${line#OTHER_CLIENT_PARSE_ERROR: }"
   done < <(grep '^OTHER_CLIENT_PARSE_ERROR: ' "$report_file" || true)
@@ -100,6 +107,26 @@ To reload servers after editing config:
 INTERP
 }
 
+# python3 parses the JSON configs. /usr/bin/python3 without the Command Line
+# Tools is a stub that pops an install dialog, so treat it as missing.
+python_usable() {
+  local py
+  py=$(command -v python3 2>/dev/null) || return 1
+  if [[ "$py" == /usr/bin/python3 ]] && ! xcode-select -p >/dev/null 2>&1; then
+    return 1
+  fi
+  return 0
+}
+
+# Run a python program from stdin under a timeout; never abort the script.
+run_python() {
+  if ! python_usable; then
+    echo "PYTHON_MISSING: 1"
+    return 0
+  fi
+  run_with_timeout "$1" python3 - || echo "PYTHON_FAILED: exit $?"
+}
+
 check_findings_fixture
 init_report "mac-mcp-servers" "macOS MCP Server Audit Report"
 
@@ -118,12 +145,64 @@ else
     ls -la "$CONFIG"
   } >> "$REPORT"
 
-  MCP_CONFIG_PATH="$CONFIG" python3 << 'PYEOF' >> "$REPORT"
+  MCP_CONFIG_PATH="$CONFIG" run_python 30 << 'PYEOF' >> "$REPORT"
 import json
 import os
 import shutil
 import subprocess
 import sys
+import re
+
+# Config args routinely carry credentials (`-e GITHUB_TOKEN=ghp_...`,
+# `--api-key sk-...`, `--header "Authorization: Bearer ..."`,
+# `https://host/mcp?token=...`). Only the shape is shown.
+_SECRET_WORDS = {
+    "token", "key", "apikey", "secret", "password", "passwd", "pass",
+    "auth", "authorization", "credential", "credentials", "header", "bearer",
+}
+_SECRET_VALUE = re.compile(r"^(ghp_|gho_|ghs_|github_pat_|sk-|xox[abpr]-|AKIA|glpat-|Bearer\s)", re.I)
+# "Authorization: Bearer x", "X-Api-Key: y", "Cookie: z" style header values.
+_SECRET_HEADER = re.compile(r"^\s*(authorization|proxy-authorization|cookie|[\w-]*(key|token|secret)[\w-]*)\s*:", re.I)
+
+
+def _is_secret_flag(flag):
+    # Component match, not substring: --api-key, --auth-token and -H count;
+    # --oauth-port and --keep-alive do not.
+    if flag == "-H":
+        return True
+    if not flag.startswith("-"):
+        return False
+    parts = re.split(r"[-_]+", flag.lstrip("-").lower())
+    return any(p in _SECRET_WORDS for p in parts)
+
+
+def redact_arg(arg, prev=""):
+    a = str(arg)
+    if prev and _is_secret_flag(prev):
+        return "<redacted>"
+    if _SECRET_VALUE.match(a) or _SECRET_HEADER.match(a):
+        return "<redacted>"
+    m = re.match(r"^(--?[\w-]+)=(.*)$", a)
+    if m:
+        return m.group(1) + "=<redacted>" if _is_secret_flag(m.group(1)) else a
+    # Env-style NAME=value (uppercase, as in `-e GITHUB_TOKEN=...`); a
+    # lowercase pin such as `requests==2.31` is left alone.
+    m = re.match(r"^([A-Z_][A-Z0-9_]*)=(.+)$", a)
+    if m:
+        return m.group(1) + "=<redacted>"
+    if "://" in a:
+        a = re.sub(r"://[^/@\s]+@", "://<redacted>@", a)
+        a = re.sub(r"\?.*$", "?<redacted>", a)
+    return a
+
+
+def redact_args(args):
+    out, prev = [], ""
+    for a in args:
+        out.append(redact_arg(a, prev))
+        prev = str(a)
+    return out
+
 
 def section(title: str) -> None:
     print()
@@ -164,7 +243,7 @@ else:
         args = cfg.get("args", [])
         if not isinstance(args, list):
             args = []
-        first_arg = str(args[0]) if args else ""
+        first_arg = redact_args(args)[0] if args else ""
 
         base = os.path.basename(cmd)
         if base.startswith("python"):
@@ -201,7 +280,7 @@ for name in sorted(servers):
     print(f"{name}:")
     print(f"  python  : {cmd_display} [{status}]")
     if args and str(args[0]).startswith("-"):
-        module = str(args[1]) if len(args) > 1 else "?"
+        module = redact_args(args)[1] if len(args) > 1 else "?"
         print(f"  args    : {args[0]} {module} (module mode — no file to check)")
     elif args:
         script = str(args[0])
@@ -227,7 +306,7 @@ for name in sorted(servers):
     args = cfg.get("args", [])
     if not isinstance(args, list):
         args = []
-    pkg = next((str(a) for a in args if not str(a).startswith("-")), "(no package)")
+    pkg = next((a for a in redact_args(args) if not a.startswith("-")), "(no package)")
     print(f"  {name:<30} package: {pkg}")
 if not found:
     print("No npx servers found.")
@@ -252,7 +331,7 @@ for name in sorted(servers):
         continue
     found = True
     args = cfg.get("args", [])
-    pkg = str(args[0]) if isinstance(args, list) and args else "(no package)"
+    pkg = redact_args(args)[0] if isinstance(args, list) and args else "(no package)"
     print(f"  {name:<30} package: {pkg}")
 if not found:
     print("No uvx servers found.")
@@ -272,7 +351,7 @@ for name in sorted(servers):
     args = cfg.get("args", [])
     if not isinstance(args, list):
         args = []
-    preview = " ".join(str(a) for a in args[:3])
+    preview = " ".join(redact_args(args)[:3])
     if len(args) > 3:
         preview += " ..."
     print(f"  {name:<30} command: {cmd} {preview}")
@@ -299,7 +378,7 @@ fi
 echo "Running: other MCP client configs" >&2
 {
   section "Other MCP client configs detected"
-  python3 << 'PYEOF'
+  run_python 20 << 'PYEOF'
 import json
 import os
 
@@ -321,9 +400,20 @@ for client, path in candidates:
             data = json.load(f)
         if not isinstance(data, dict):
             raise ValueError("top-level JSON value is not an object")
-        servers = data.get("mcpServers") or (data.get("mcp") or {}).get("servers") or {}
+        # Claude Desktop/Cursor/Windsurf: "mcpServers"; VS Code mcp.json:
+        # top-level "servers" (older settings.json: "mcp": {"servers"}).
+        servers = data.get("mcpServers") or data.get("servers") or (data.get("mcp") or {}).get("servers") or {}
         if not isinstance(servers, dict):
             servers = {}
+        servers = dict(servers)
+        # Claude Code also keeps per-project servers under projects[*].mcpServers.
+        projects = data.get("projects") if client == "Claude Code" else None
+        if isinstance(projects, dict):
+            for proj in projects.values():
+                ps = proj.get("mcpServers") if isinstance(proj, dict) else None
+                if isinstance(ps, dict):
+                    for k in ps:
+                        servers.setdefault(k, ps[k])
         names = ", ".join(sorted(servers)) or "(none)"
         print(f"{client}: {len(servers)} server(s) — {names}")
     except Exception as e:

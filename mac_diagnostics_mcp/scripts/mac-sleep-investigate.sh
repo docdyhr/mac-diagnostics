@@ -58,7 +58,7 @@ emit_findings() {
   local blockers=0 assertion
   for assertion in PreventUserIdleSystemSleep PreventSystemSleep PreventUserIdleDisplaySleep; do
     if grep -qE "${assertion}[[:space:]]+1" "$report_file"; then
-      finding --suggest "investigate_battery" WARN sleep "${assertion} is active — something is keeping the Mac awake"
+      finding --suggest "investigate_startup_items" WARN sleep "${assertion} is active — something is keeping the Mac awake"
       blockers=$((blockers + 1))
     fi
   done
@@ -67,9 +67,9 @@ emit_findings() {
   fi
 
   local wakes
-  wakes=$(grep -c 'Wake reason:' "$report_file" || true)
+  wakes=$(grep -oE '^WAKE_EVENTS_IN_WINDOW: [0-9]+' "$report_file" | grep -oE '[0-9]+$' | head -1 || true)
   if [[ "$wakes" =~ ^[0-9]+$ ]] && (( wakes > 0 )); then
-    finding INFO sleep "${wakes} wake-reason event(s) in the ${SINCE} window"
+    finding INFO sleep "${wakes} wake / darkwake event(s) in the requested window"
   fi
 
   if grep -qiE 'pid [0-9]+\(caffeinate\)' "$report_file"; then
@@ -97,15 +97,6 @@ Suggested interpretation
 EOF
 }
 
-normalize_log_time() {
-  local t="$1"
-  if [[ "$t" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}$ ]]; then
-    echo "${t}:00"
-  else
-    echo "$t"
-  fi
-}
-
 check_findings_fixture
 init_report "mac-sleep-investigation" "macOS Sleep / Wake Investigation Report" \
   "Since: $SINCE" \
@@ -125,7 +116,7 @@ wait "$_pid_assert" "$_pid_pmlog" 2>/dev/null || true
 append_job_section "Current sleep blockers: pmset assertions" "pmset -g assertions" "$ASSERTIONS_RAW"
 run "Power settings: pmset -g" pmset -g
 run "Scheduled power events" pmset -g sched
-run "Thermal / power state" pmset -g thermlog
+run "Thermal / power state" bash -c "$THERMAL_STATE_CMD"
 
 PMSET_FILTERED="$JOBS_DIR/pmset-filtered.raw"
 grep -Ei 'sleep|wake|darkwake|prevent|failure|assertion|logout' "$PMSET_LOG_RAW" | tail -300 > "$PMSET_FILTERED" || true
@@ -133,14 +124,30 @@ append_job_section "Recent pmset sleep/wake/prevent/failure log" \
   "pmset -g log | grep -Ei 'sleep|wake|darkwake|prevent|failure|assertion|logout' | tail -300" \
   "$PMSET_FILTERED"
 
+set_log_time_args "$SINCE" "$UNTIL"
+
+# Wake / DarkWake lines inside the window. pmset log lines start with a local
+# "YYYY-MM-DD HH:MM:SS +ZZZZ" stamp, so a lexical compare against normalized
+# bounds is exact. ("Wake reason" never appears in pmset -g log, and "Wake
+# Requests" lines are scheduling, not wakes.)
+WINDOW_START=$(window_start_timestamp "$SINCE")
 if [[ -n "$UNTIL" ]]; then
-  LOG_TIME_ARGS=(--start "$(normalize_log_time "$SINCE")" --end "$(normalize_log_time "$UNTIL")")
+  WINDOW_END=$(window_start_timestamp "$UNTIL")
 else
-  LOG_TIME_ARGS=(--last "$SINCE")
+  WINDOW_END="9999-12-31 23:59:59"
 fi
+recent_wakes=$(awk -v s="$WINDOW_START" -v e="$WINDOW_END" '
+  $4 ~ /^(Wake|DarkWake)$/ && /(Wake|DarkWake) from/ { t = $1 " " $2; if (t >= s && t <= e) n++ }
+  END { print n + 0 }' "$PMSET_LOG_RAW" 2>/dev/null || echo 0)
+WAKES_FILE="$JOBS_DIR/wakes.raw"
+{
+  echo "Window: $WINDOW_START .. $WINDOW_END"
+  echo "WAKE_EVENTS_IN_WINDOW: $recent_wakes"
+} > "$WAKES_FILE"
+append_job_section "Wake events in window (pmset log)" \
+  "pmset -g log | count Wake/DarkWake lines in window" "$WAKES_FILE"
 
 blockers_now=$(grep -cE '(PreventUserIdleSystemSleep|PreventSystemSleep|PreventUserIdleDisplaySleep)[[:space:]]+1' "$ASSERTIONS_RAW" || true)
-recent_wakes=$(grep -c 'Wake reason' "$PMSET_LOG_RAW" || true)
 RUN_LOG_SHOW=0
 (( DEEP )) && RUN_LOG_SHOW=1
 [[ -n "$UNTIL" ]] && RUN_LOG_SHOW=1
@@ -173,8 +180,8 @@ else
   skip_check "Login / logout related events"
 fi
 
-run "Non-Apple launch agents" \
-  bash -c "launchctl list | grep -viE 'com\\.apple|^PID|^-' | sort"
+run "Non-Apple launch services (loaded)" \
+  bash -c "$NON_APPLE_LAUNCHCTL_CMD"
 
 run "User LaunchAgents" \
   bash -c "find ~/Library/LaunchAgents -maxdepth 1 -type f -name '*.plist' -print 2>/dev/null | sort"
@@ -183,7 +190,7 @@ run "System LaunchDaemons, non-Apple obvious candidates" \
   bash -c "find /Library/LaunchDaemons /Library/LaunchAgents -maxdepth 1 -type f -name '*.plist' -print 2>/dev/null | sort"
 
 run "Processes often responsible for keeping Macs awake" \
-  bash -c "ps aux | grep -Ei 'docker|ollama|lm studio|lms|chrome|brave|firefox|zed|code|backup|rsync|tailscale|parallels|vmware|utm|zoom|teams|spotify|vlc|plex|node|python|mcp' | grep -v grep || true"
+  bash -c "$KEEP_AWAKE_PS_CMD"
 
 if [[ "$VERBOSE" -eq 1 ]]; then
   append_job_section "Verbose pmset log tail" "pmset -g log" "$PMSET_LOG_RAW"

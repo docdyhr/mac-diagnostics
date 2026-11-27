@@ -41,15 +41,15 @@ no Python required:
 - `mac-quick-health.sh` — fast overview: CPU, memory, disk, network, sleep blockers, battery, crashes, startup items, thermal state.
 - `mac-sleep-investigate.sh` — sleep blockers, wake reasons, dark wakes, always-awake processes.
 - `mac-cpu-memory.sh` — CPU usage, memory pressure, swap, thermal throttling.
-- `mac-disk-health.sh` — free space, SMART status, large home directories, Time Machine state.
+- `mac-disk-health.sh` — free space on the boot data volume, SMART status, Time Machine state.
 - `mac-network.sh` — interfaces, routes, DNS, connectivity, listening ports, HTTP latency, DNS-tamper/proxy/ARP checks.
 - `mac-network-addons.sh` — third-party network/security add-ons (Little Snitch, LuLu, KnockKnock, Mac Monitor, dnscrypt-proxy).
 - `mac-crashes.sh` — crash/hang trends: repeat offenders, panics, OOM kills, hang reports (.ips/.diag and legacy .crash).
 - `mac-battery.sh` — battery health, cycle count, charging state and history.
-- `mac-startup-items.sh` — launch agents/daemons, login items, startup services, persistence code-signing spot-check.
+- `mac-startup-items.sh` — launch agents/daemons, startup services, persistence code-signing spot-check (`--assess`); login items with `--login-items` (raises an Automation prompt).
 - `mac-security.sh` — FileVault, SIP, Gatekeeper, XProtect, firewall, sharing services, account hygiene, persistence spot-check.
 - `mac-backup.sh` — Time Machine destination, last-backup age, snapshot usage.
-- `mac-storage.sh` — what fills the disk: purgeable space, heavyweight directories (Xcode, simulators, Docker, caches, iOS backups).
+- `mac-storage.sh` — what fills the disk: data-volume usage, local snapshots, heavyweight directories (Xcode, simulators, Docker, caches, iOS backups); app containers with `--deep`.
 - `mac-wifi.sh` — Wi-Fi RSSI, noise, SNR, channel, transmit rate.
 - `mac-software-update.sh` — pending macOS updates, auto-update settings, XProtect age.
 
@@ -65,27 +65,35 @@ Every report ends with one-line findings an agent can parse
 deterministically:
 
 ```
-FINDING:WARN:disk: boot volume / is 92% full
+FINDING:WARN:disk: boot data volume is 92% full
 FINDING:CRIT:network: no outbound connectivity (ping 1.1.1.1 failed) [suggest: investigate_network]
 ```
 
 Severity is `INFO` / `WARN` / `CRIT`. An optional `[suggest: tool(args)]`
 escalation hint names the recommended follow-up tool.
 
+Findings are computed from normalized `KEY: value` lines, never from the
+echoed command text: every `$ <command>` line in the report is excluded
+before matching, so a fallback string inside a command cannot trigger a
+finding on its own.
+
 ### Conditional-depth checks
 
 Expensive `log show` checks run only when a cheap trigger fires (active
-sleep blocker, crash reports on disk, memory pressure) or `--deep` is
-passed. Skips are listed as `SKIPPED: ...` lines — a clean machine's
+sleep blocker, crash or OOM reports inside the window, memory pressure,
+thermal pressure) or `--deep` is passed. Skips are listed as `SKIPPED: ...` lines — a clean machine's
 crash report takes well under a second.
 
 ## Tools
 
 The server exposes 18 tools. Each diagnostic tool returns `status`
-(`ok`/`info`/`warn`/`crit`/`incomplete`), a machine-readable `findings`
-list, and the prose `report` (or pass `include_report: false` for
+(`ok`/`info`/`warn`/`crit`/`incomplete`/`error`), a machine-readable
+`findings` list, and the prose `report` (or pass `include_report: false` for
 low-token multi-tool sweeps). Check findings first; read the report for
-detail.
+detail. `incomplete` means the script hit its timeout or the output cap;
+`error` means it exited non-zero — in both cases the partial report and
+any findings it already produced are returned (`timed_out` / `truncated` /
+`failed` say which).
 
 Every read-only tool accepts `compare_last: true` — diffs findings
 against the previous run and adds a `delta` key
@@ -107,7 +115,7 @@ against the previous run and adds a `delta` key
 | `investigate_startup_items` | Launch agents and daemons, with code-signing assessment | no |
 | `security_audit` | FileVault, SIP, firewall, sharing, persistence spot-check | no |
 | `backup_audit` | Time Machine destination, last-backup age, snapshots | no |
-| `storage_breakdown` | What is consuming the boot volume | no |
+| `storage_breakdown` | What is consuming the boot data volume (`deep` adds app containers) | no |
 | `wifi_quality` | Wi-Fi RSSI, noise, SNR, channel, Tx rate | no |
 | `check_software_updates` | Pending macOS updates, auto-update settings, XProtect age | no |
 | `list_mcp_servers` | Audit MCP configs across AI clients | no |
@@ -115,7 +123,9 @@ against the previous run and adds a `delta` key
 | `update_node_packages` | Apply npm/bun updates (dry-run by default) | **only with `apply=true`** |
 
 All read-only tools carry `readOnlyHint` annotations so clients can
-auto-approve them safely.
+auto-approve them safely. `quick_health_check`, `investigate_network` and
+`check_software_updates` also set `openWorldHint` — they contact public
+hosts (ping, DNS, HTTPS, Apple's update catalog).
 
 ### Mutation guard
 
@@ -136,7 +146,11 @@ server was started with `MAC_DIAG_ALLOW_MUTATIONS=1`:
 ```
 
 Without it the tool returns a structured refusal — a prompt-injected or
-over-eager agent cannot run upgrades.
+over-eager agent cannot run upgrades. `mac-node-update.sh --apply` checks
+the same variable itself, so the guard also holds when the script is run
+directly. An apply run works inside one time budget (135s, under the
+runner's 150s cap): a step that would not fit is skipped and reported, and
+Homebrew's auto-update is disabled for the run.
 
 ### Workflow prompts
 
@@ -222,8 +236,8 @@ Guided multi-tool workflows shipped with the server: `diagnose_slow_mac`,
 ./mac_diagnostics_mcp/scripts/mac-mcp-servers.sh --stdout
 ./mac_diagnostics_mcp/scripts/mac-node-packages.sh --stdout
 ./mac_diagnostics_mcp/scripts/mac-node-update.sh --stdout                        # dry-run
-./mac_diagnostics_mcp/scripts/mac-node-update.sh --stdout --apply                # apply updates
-./mac_diagnostics_mcp/scripts/mac-node-update.sh --stdout --apply --include-mcp-venvs
+MAC_DIAG_ALLOW_MUTATIONS=1 ./mac_diagnostics_mcp/scripts/mac-node-update.sh --stdout --apply                # apply updates
+MAC_DIAG_ALLOW_MUTATIONS=1 ./mac_diagnostics_mcp/scripts/mac-node-update.sh --stdout --apply --include-mcp-venvs
 ```
 
 By default each script writes a timestamped report folder on your
@@ -257,9 +271,14 @@ publishing, no tokens).
 
 ## Requirements
 
-- macOS and Bash (system `/bin/bash` 3.2+ works out of the box; timeouts fall back to `/usr/bin/perl` when GNU `timeout` is absent)
-- Standard macOS tools: `pmset`, `log`, `launchctl`, `system_profiler`, `ioreg`, `osascript`
-- Python ≥ 3.11 and `fastmcp` — MCP server only
+- macOS with an APFS boot volume (Catalina or later). CI runs on
+  GitHub's `macos-latest`; older releases are expected to work but are
+  not tested. Newer tools are used when present (`xprotect version` on
+  macOS 15+) with a fallback otherwise.
+- Bash (system `/bin/bash` 3.2+ works out of the box; timeouts fall back to `/usr/bin/perl` when `timeout` is absent)
+- Standard macOS tools: `pmset`, `log`, `launchctl`, `system_profiler`, `ioreg`, `notifyutil`; `osascript` only for `--login-items`
+- `python3` (Command Line Tools or Homebrew) for parsing MCP client configs in `mac-mcp-servers.sh`; without it the script reports the gap instead of failing
+- Python ≥ 3.11 and `fastmcp` 3.x — MCP server only
 
 Some commands return partial output depending on macOS privacy settings.
 
@@ -267,7 +286,10 @@ Some commands return partial output depending on macOS privacy settings.
 
 Reports can include hostnames, usernames, process names, installed
 services, and log excerpts. Review report output before sharing it
-outside your machine.
+outside your machine. Process listings show executable names only, never
+command-line arguments (which often carry tokens), and MCP server configs
+are shown with env values and secret-looking arguments (`--api-key …`,
+`NAME=value`, URL credentials and query strings) redacted.
 
 ## License
 

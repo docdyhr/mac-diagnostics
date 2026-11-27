@@ -108,7 +108,7 @@ run --timeout 45 "Wi-Fi link state and AirPort detail" \
       exit 0
     fi
 
-    power=$(networksetup -getairportpower "$dev" 2>/dev/null | grep -oE "(On|Off)" | head -1 || echo unknown)
+    power=$(networksetup -getairportpower "$dev" 2>/dev/null | grep -oE "(On|Off)" | head -1 || true); power=${power:-unknown}
     summary=$(ipconfig getsummary "$dev" 2>/dev/null || true)
     sp=$(system_profiler SPAirPortDataType 2>/dev/null || true)
 

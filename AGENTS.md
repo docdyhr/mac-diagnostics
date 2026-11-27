@@ -63,7 +63,7 @@ Two layers, deliberately thin:
 ### The findings contract
 
 Every report ends with a `Machine-readable findings` section of lines like
-`FINDING:WARN:disk: boot volume / is 92% full`, emitted via `emit_findings()`
+`FINDING:WARN:disk: boot data volume is 92% full`, emitted via `emit_findings()`
 and `finding()` in `mac_diagnostics_mcp/scripts/lib-findings.sh`. A finding
 may carry an escalation hint — `finding --suggest "investigate_disk(verbose=true)" WARN
 disk "..."` — appended to the line as `[suggest: ...]` and lifted into a
@@ -74,9 +74,25 @@ lifts them into the structured tool result (`status` / `findings` /
 `report`). When adding checks to a script, also add findings for anything
 actionable — agents read findings first and the prose report only for
 detail. Severity: `INFO` observation, `WARN` worth attention, `CRIT` act now.
-`finish_report()` in `lib-common.sh` collects `emit_findings "$REPORT"` into a
-variable and appends afterwards (shellcheck SC2094: never read and append the
-same file in one block).
+`finish_report()` in `lib-common.sh` collects `emit_findings` into a variable
+and appends afterwards (shellcheck SC2094: never read and append the same file
+in one block).
+
+**Findings never see command text.** `run()` / `append_job_section()` echo
+each command into the report with every line prefixed `$ ` (`echo_command`),
+and `findings_view` drops those lines before `emit_findings` runs — in real
+runs and in the fixture hook alike. Without that, a fallback inside a command
+(`|| echo 'node not found on PATH'`) matched itself and fired on every run.
+Emit a normalized `KEY: value` marker and anchor the grep (`^NODE_FOUND: no`)
+rather than matching prose; `tests/test_review_regressions.py` feeds every
+script its own source as `$ ` lines and requires identical findings.
+
+Shared emitters in `lib-findings.sh` replace per-script copies:
+`emit_memory_findings`, `emit_thermal_findings`, `emit_persistence_findings`
+(each takes the report and an optional suggest hint). Text from plists or
+other attacker-controllable sources goes through `sanitize_finding_text`
+before it lands in a finding, and findings never contain a pasteable `sudo`
+command.
 
 ### Conditional-depth checks
 
@@ -91,6 +107,23 @@ MCP tools expose this as `deep: bool = False`. When adding an expensive check
 to a script, gate it the same way; keep triggers cheap (sub-second) and
 compute them before launching jobs.
 
+### Shared helpers in `lib-common.sh`
+
+- `boot_data_volume` / `boot_disk_pct` — APFS `/` is the sealed system
+  snapshot (~10% full); disk-full checks must read `/System/Volumes/Data`.
+- `set_log_time_args SINCE [UNTIL]` — builds `LOG_TIME_ARGS`; `log show
+  --last` only takes relative windows, so timestamps go through `--start`.
+  `normalize_timestamp` / `window_start_timestamp` give comparable
+  `YYYY-MM-DD HH:MM:SS` bounds.
+- `THERMAL_STATE_CMD` — one-shot thermal snapshot (`pmset -g therm` plus the
+  thermal-pressure level for Apple Silicon). Never use `pmset -g thermlog`:
+  it streams until killed.
+- `KEEP_AWAKE_PS_CMD` / `NON_APPLE_LAUNCHCTL_CMD` — process listings print
+  `comm` only, never argv (command lines carry tokens).
+- These are strings for `run ... bash -c "$VAR"`: `run` executes an external
+  command, so shell functions are not visible inside it — compute values with
+  functions first and pass them in.
+
 ### Things to know
 
 - **Bounded output and runtime are load-bearing.** `runner.py` caps scripts
@@ -100,7 +133,9 @@ compute them before launching jobs.
   ~240s call timeout — a hung script otherwise hangs the whole agent session.
   On timeout or truncation the runner kills the process group, returns the
   partial report with `status="incomplete"` (unless a `WARN`/`CRIT` finding
-  was already captured), and skips recording an incomplete baseline.
+  was already captured), and skips recording an incomplete baseline. A
+  script that exits non-zero likewise returns its partial report with
+  `status="error"` and `failed=True` instead of raising.
 - **Baselines live in `state.py`, never in scripts.** Every complete
   structured run appends its findings to
   `~/.local/state/mac-diagnostics/<script>.jsonl` (XDG; override with
@@ -113,7 +148,17 @@ compute them before launching jobs.
   `update_node_packages` is annotated `readOnlyHint=True` so clients can
   auto-approve it. `update_node_packages(apply=True)` mutates the system and
   is additionally gated behind the `MAC_DIAG_ALLOW_MUTATIONS=1` env var at
-  runtime — keep both guards when touching that tool.
+  runtime, both in `server.py` and in `mac-node-update.sh` itself — keep all
+  three guards when touching that tool. An apply run shares one 135s budget
+  (`step_timeout`); a step that does not fit is skipped and reported.
+- **Open-world tools** (`quick_health_check`, `investigate_network`,
+  `check_software_updates`) carry `openWorldHint=True` — keep the hint true
+  for any tool that contacts outside hosts.
+- **Privacy prompts are opt-in.** Anything that can raise a macOS TCC or
+  Automation prompt (app containers in `mac-storage.sh`, System Events login
+  items in `mac-startup-items.sh`) runs only behind an explicit flag
+  (`--deep`, `--login-items`), because an unanswered prompt blocks until the
+  timeout.
 - **Report folders: Desktop for humans, ephemeral temp dir for agents.** In
   `--stdout` mode scripts write to a `mktemp -d` dir that `lib-common.sh`
   cleans up on exit; without it they write a timestamped folder on
@@ -129,6 +174,10 @@ compute them before launching jobs.
   `--stdout`), add a `@mcp.tool()` wrapper in `server.py` with the right
   annotations, and update the tool table in `README.md`.
 - Tests cover `runner.py`/`state.py` (`tests/test_runner.py`), the server
-  interface (`tests/test_server.py`), and fixture-driven script findings +
-  `lib-assess.sh` (`tests/test_scripts_findings.py`), alongside `bash -n`,
-  shellcheck, and the CI smoke job.
+  interface and suggest-hint tool names + parameters (`tests/test_server.py`),
+  fixture-driven script findings + `lib-assess.sh`
+  (`tests/test_scripts_findings.py`), per-defect regressions and lib-common
+  helpers (`tests/test_review_regressions.py`), and pin parity — ruff in
+  `pyproject.toml` vs `.pre-commit-config.yaml`, SHA-pinned actions
+  (`tests/test_project_config.py`) — alongside `bash -n`, shellcheck, and the
+  CI smoke job (runtime < 90s and FINDING grammar per script).

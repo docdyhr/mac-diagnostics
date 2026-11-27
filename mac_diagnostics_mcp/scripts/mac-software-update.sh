@@ -45,7 +45,9 @@ emit_findings() {
 
   local pending sec line xage lage
   pending=$(grep -oE '^PENDING_COUNT: [0-9]+' "$report_file" | grep -oE '[0-9]+' | head -1 || true)
-  if [[ "$pending" =~ ^[0-9]+$ ]]; then
+  if grep -q '^PENDING_COUNT: unknown' "$report_file"; then
+    finding WARN updates "software update check failed (offline or Apple's catalog unreachable) — pending updates unknown"
+  elif [[ "$pending" =~ ^[0-9]+$ ]]; then
     if (( pending == 0 )); then
       finding INFO updates "macOS is up to date — no pending updates"
     else
@@ -108,16 +110,21 @@ init_report "mac-software-update" "macOS Software Update Status Report"
 run --timeout 60 "Pending updates (softwareupdate -l)" \
   bash -c '
     out=$(softwareupdate -l 2>&1 || true)
+    labels=$(echo "$out" | grep -oE "Label: [^,]+" | sed "s/Label: //" || true)
     if echo "$out" | grep -q "No new software available"; then
       echo "PENDING_COUNT: 0"
-    else
-      labels=$(echo "$out" | grep -oE "Label: [^,]+" | sed "s/Label: //" || true)
+    elif [[ -n "$labels" ]]; then
       n=$(echo "$labels" | grep -c . || true)
       echo "PENDING_COUNT: $n"
       echo "$labels" | while IFS= read -r l; do
         [[ -n "$l" ]] && echo "PENDING: $l"
       done
       echo "$out" | grep -iE "security|safari" | head -5 || true
+    else
+      # Neither the explicit "no updates" message nor any label: the check
+      # failed (offline, catalog error, timeout). Never report up to date.
+      echo "$out" | head -5
+      echo "PENDING_COUNT: unknown"
     fi
   '
 
@@ -143,13 +150,26 @@ run "Automatic update settings and history" \
     fi
   '
 
-# XProtect definition freshness: bundle mtime as the age proxy.
+# XProtect definition freshness. macOS 15+ ships `xprotect version`, which
+# reports the real install date; directory mtimes do not track updates, so
+# the Info.plist mtime is only the fallback.
 # shellcheck disable=SC2016
 run "XProtect definition freshness" \
   bash -c '
     xb=/Library/Apple/System/Library/CoreServices/XProtect.bundle
-    if [[ -d "$xb" ]]; then
-      mtime=$(stat -f %m "$xb" 2>/dev/null || echo 0)
+    xv=$(xprotect version 2>/dev/null || true)
+    inst=$(printf "%s\n" "$xv" | grep -oE "Installed: [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} [+-][0-9]{4}" | head -1 | cut -d" " -f2- || true)
+    iepoch=0
+    if [[ -n "$inst" ]]; then
+      iepoch=$(date -j -f "%Y-%m-%d %H:%M:%S %z" "$inst" "+%s" 2>/dev/null || echo 0)
+    fi
+    if (( iepoch > 0 )); then
+      echo "$xv"
+      echo "XPROTECT_SOURCE: xprotect version"
+      echo "XPROTECT_AGE_DAYS: $(( ($(date +%s) - iepoch) / 86400 ))"
+    elif [[ -f "$xb/Contents/Info.plist" ]]; then
+      mtime=$(stat -f %m "$xb/Contents/Info.plist" 2>/dev/null || echo 0)
+      echo "XPROTECT_SOURCE: Info.plist mtime"
       if (( mtime > 0 )); then
         echo "XPROTECT_AGE_DAYS: $(( ($(date +%s) - mtime) / 86400 ))"
       else

@@ -74,7 +74,7 @@ emit_findings() {
   elif grep -qi '^FIREWALL_STATE: .*enabled' "$report_file"; then
     finding INFO network "application firewall is enabled"
   fi
-  if grep -qi '^FIREWALL_STEALTH: .*disabled' "$report_file"; then
+  if grep -qiE '^FIREWALL_STEALTH: .*(disabled|is off)' "$report_file"; then
     finding INFO network "firewall stealth mode is off — the Mac answers pings and probe packets"
   fi
 
@@ -112,7 +112,15 @@ emit_findings() {
     finding WARN security "guest account is enabled"
   fi
 
-  if grep -q '^SCREENSAVER_ASKPASSWORD: 0' "$report_file"; then
+  # sysadminctl is authoritative on current macOS; the askForPassword key is
+  # often absent there, so it is only a fallback.
+  local lock_delay
+  lock_delay=$(grep -oE '^SCREENLOCK_DELAY: [a-z0-9]+' "$report_file" | awk '{print $2}' | head -1 || true)
+  if [[ "$lock_delay" == "off" ]]; then
+    finding WARN security "no password is required after sleep or the screensaver"
+  elif [[ "$lock_delay" =~ ^[0-9]+$ ]] && (( lock_delay > 300 )); then
+    finding INFO security "password is required only ${lock_delay}s after sleep or the screensaver starts"
+  elif [[ -z "$lock_delay" || "$lock_delay" == "unknown" ]] && grep -q '^SCREENSAVER_ASKPASSWORD: 0' "$report_file"; then
     finding WARN security "no password is required after sleep or the screensaver"
   fi
 
@@ -124,63 +132,7 @@ emit_findings() {
   fi
 
   # Persistence spot-check results from lib-assess.sh.
-  local unsigned adhoc adhoc_brew unreadable missing temp_path scripts_n capped line name prog
-  unsigned=$(grep -c '|UNSIGNED$' "$report_file" || true)
-  adhoc=$(grep -c '|ADHOC$' "$report_file" || true)
-  adhoc_brew=$(grep -c '|ADHOC-BREW$' "$report_file" || true)
-  unreadable=$(grep -c '|UNREADABLE$' "$report_file" || true)
-  missing=$(grep -c '|MISSING$' "$report_file" || true)
-  temp_path=$(grep -c '|TEMP-PATH$' "$report_file" || true)
-  scripts_n=$(grep -c '|SCRIPT$' "$report_file" || true)
-  capped=$(grep -c '|CAPPED-AT-100$' "$report_file" || true)
-
-  if (( scripts_n > 0 )); then
-    finding INFO startup "${scripts_n} persistence item(s) run scripts (expected to be unsigned; verify target paths in report)"
-  fi
-  if (( adhoc_brew > 0 )); then
-    finding INFO startup "${adhoc_brew} Homebrew persistence binary(ies) use linker ad-hoc signatures (expected for brew services)"
-  fi
-
-  if (( unsigned > 0 )); then
-    while IFS= read -r line; do
-      name=$(echo "$line" | cut -d'|' -f2)
-      prog=$(echo "$line" | cut -d'|' -f3)
-      finding --suggest "investigate_startup_items" WARN startup "unsigned binary in persistence item $name: $prog"
-    done < <(grep '|UNSIGNED$' "$report_file" | head -5)
-    (( unsigned > 5 )) && finding WARN startup "...and $((unsigned - 5)) more unsigned persistence item(s) — see report"
-  fi
-  if (( adhoc > 0 )); then
-    while IFS= read -r line; do
-      name=$(echo "$line" | cut -d'|' -f2)
-      prog=$(echo "$line" | cut -d'|' -f3)
-      finding --suggest "investigate_startup_items" WARN startup "ad-hoc signed binary (no Apple/Developer ID authority) in persistence item $name: $prog"
-    done < <(grep '|ADHOC$' "$report_file" | head -5)
-    (( adhoc > 5 )) && finding WARN startup "...and $((adhoc - 5)) more ad-hoc signed persistence item(s) — see report"
-  fi
-  if (( unreadable > 0 )); then
-    while IFS= read -r line; do
-      name=$(echo "$line" | cut -d'|' -f2)
-      prog=$(echo "$line" | cut -d'|' -f3)
-      finding INFO startup "cannot verify signature of root-only persistence item $name: $prog (verify with: sudo codesign -v \"$prog\")"
-    done < <(grep '|UNREADABLE$' "$report_file" | head -5)
-    (( unreadable > 5 )) && finding INFO startup "...and $((unreadable - 5)) more unverifiable persistence item(s) — see report"
-  fi
-  if (( temp_path > 0 )); then
-    while IFS= read -r line; do
-      name=$(echo "$line" | cut -d'|' -f2)
-      prog=$(echo "$line" | cut -d'|' -f3)
-      finding --suggest "investigate_startup_items" WARN startup "persistence item $name runs from a temp path: $prog"
-    done < <(grep '|TEMP-PATH$' "$report_file" | head -5)
-  fi
-  if (( missing > 0 )); then
-    finding INFO startup "${missing} persistence item(s) point at missing binaries or scripts (stale entries)"
-  fi
-  if (( capped > 0 )); then
-    finding INFO startup "persistence assessment capped at 100 items — see full plist listing via investigate_startup_items"
-  fi
-  if (( unsigned == 0 && adhoc == 0 && temp_path == 0 && unreadable == 0 && capped == 0 )); then
-    finding INFO startup "all checked third-party persistence items are signed and in sane locations"
-  fi
+  emit_persistence_findings "$report_file" "investigate_startup_items"
 }
 
 print_interpretation() {
@@ -260,6 +212,15 @@ run "Account hygiene" \
     echo "GUEST: $g"
     s=$(defaults -currentHost read com.apple.screensaver askForPassword 2>/dev/null || echo unknown)
     echo "SCREENSAVER_ASKPASSWORD: $s"
+    sl=$(sysadminctl -screenLock status 2>&1 || true)
+    echo "SCREENLOCK: ${sl##*] }"
+    case "$sl" in
+      *"delay is immediate"*) d=0 ;;
+      *"delay is "*" seconds"*) d=${sl##*delay is }; d=${d%% seconds*} ;;
+      *"screenLock is off"*) d=off ;;
+      *) d=unknown ;;
+    esac
+    echo "SCREENLOCK_DELAY: $d"
     admins=$(dscl . -read /Groups/admin GroupMembership 2>/dev/null | sed "s/^GroupMembership: //" || echo unknown)
     echo "ADMINS: $admins"
   '
