@@ -49,11 +49,11 @@ emit_findings() {
   disk_pct=$(grep -oE '^BOOT_DISK_PCT: [0-9]+' "$report_file" | grep -oE '[0-9]+$' | head -1 || true)
   if [[ "$disk_pct" =~ ^[0-9]+$ ]]; then
     if (( disk_pct >= 95 )); then
-      finding --suggest "storage_breakdown" CRIT disk "boot volume / is ${disk_pct}% full"
+      finding --suggest "storage_breakdown" CRIT disk "boot data volume is ${disk_pct}% full"
     elif (( disk_pct >= 85 )); then
-      finding --suggest "storage_breakdown" WARN disk "boot volume / is ${disk_pct}% full"
+      finding --suggest "storage_breakdown" WARN disk "boot data volume is ${disk_pct}% full"
     else
-      finding INFO disk "boot volume / is ${disk_pct}% full"
+      finding INFO disk "boot data volume is ${disk_pct}% full"
     fi
   fi
 
@@ -63,8 +63,8 @@ emit_findings() {
     finding INFO disk "${snapshots} local Time Machine snapshot(s) present (auto-managed)"
   fi
 
-  if grep -q 'No Time Machine backup found' "$report_file"; then
-    finding --suggest "backup_audit" WARN backup "no Time Machine backup found — data is not being backed up"
+  if grep -q '^TM_DESTINATION: none' "$report_file"; then
+    finding --suggest "backup_audit" WARN backup "no Time Machine destination configured — data is not being backed up"
   fi
 }
 
@@ -85,9 +85,10 @@ EOF
 check_findings_fixture
 init_report "mac-disk-health" "macOS Disk Health Diagnostic Report"
 
-# shellcheck disable=SC2016
+BOOT_VOL=$(boot_data_volume)
+BOOT_PCT=$(boot_disk_pct)
 run "Disk free space (human-readable)" \
-  bash -c 'df -h; pct=$(df -H / | awk "NR==2 {gsub(/%/, \"\", \$5); print \$5}"); echo "BOOT_DISK_PCT: ${pct:-unknown}"'
+  bash -c "df -h; echo; echo 'BOOT_DATA_VOLUME: $BOOT_VOL'; echo 'BOOT_DISK_PCT: $BOOT_PCT'"
 
 run "Disk listing" diskutil list
 
@@ -103,17 +104,17 @@ run "NVMe / SSD storage details" \
 run "Storage volumes overview" \
   system_profiler SPStorageDataType
 
-run "10 largest directories in home folder" \
-  bash -c "du -sh ~/*/ 2>/dev/null | sort -rh | head -10 || echo 'Unable to enumerate home subdirectories'"
+# Per-directory sizes live in storage_breakdown (mac-storage.sh): a `du` over
+# the home folder here took most of the 90s budget and can raise privacy
+# prompts for protected folders.
 
 run "Time Machine status" \
   tmutil status
 
-run "Time Machine latest backup" \
-  bash -c "tmutil latestbackup 2>/dev/null || echo 'No Time Machine backup found or not configured'"
-
+# tmutil exits 0 even with no destination, so emit an explicit marker.
+# shellcheck disable=SC2016
 run "Time Machine destinations" \
-  bash -c "tmutil destinationinfo 2>/dev/null || echo 'No Time Machine destinations configured'"
+  bash -c 'out=$(tmutil destinationinfo 2>&1 || true); echo "$out"; if printf "%s\n" "$out" | grep -qE "^(Name|Mount Point)[[:space:]]*:"; then echo "TM_DESTINATION: configured"; else echo "TM_DESTINATION: none"; fi'
 
 # shellcheck disable=SC2016
 run "Local Time Machine snapshots" \

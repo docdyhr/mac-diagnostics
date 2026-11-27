@@ -50,6 +50,120 @@ finding() {
   fi
 }
 
+# Shared findings for checks that several scripts run. Each takes the report
+# file and an optional suggest hint ("" for none).
+_finding_maybe_suggest() {
+  local suggest="$1"
+  shift
+  if [[ -n "$suggest" ]]; then
+    finding --suggest "$suggest" "$@"
+  else
+    finding "$@"
+  fi
+}
+
+# Memory free % (memory_pressure) and swap used (sysctl vm.swapusage).
+emit_memory_findings() {
+  local report_file="$1" suggest="${2:-}"
+  local mem_free_pct swap_used
+  mem_free_pct=$(grep -oE 'free percentage:[[:space:]]+[0-9]+%' "$report_file" | grep -oE '[0-9]+' | head -1 || true)
+  if [[ "$mem_free_pct" =~ ^[0-9]+$ ]]; then
+    if (( mem_free_pct < 10 )); then
+      _finding_maybe_suggest "$suggest" CRIT memory "system-wide memory free is ${mem_free_pct}% — severe memory pressure"
+    elif (( mem_free_pct < 30 )); then
+      _finding_maybe_suggest "$suggest" WARN memory "system-wide memory free is ${mem_free_pct}%"
+    else
+      finding INFO memory "system-wide memory free is ${mem_free_pct}%"
+    fi
+  fi
+  swap_used=$(grep -oE 'vm.swapusage:.*used = [0-9]+([.][0-9]+)?M' "$report_file" | grep -oE 'used = [0-9]+' | grep -oE '[0-9]+' | head -1 || true)
+  if [[ "$swap_used" =~ ^[0-9]+$ ]] && (( swap_used > 1024 )); then
+    _finding_maybe_suggest "$suggest" WARN memory "swap in use: ${swap_used} MB"
+  fi
+}
+
+# Intel CPU_Speed_Limit and the thermal-pressure level (THERMAL_STATE_CMD).
+emit_thermal_findings() {
+  local report_file="$1" suggest="${2:-}"
+  local cpu_limit pressure
+  cpu_limit=$(grep -oE 'CPU_Speed_Limit[[:space:]]*=[[:space:]]*[0-9]+' "$report_file" | grep -oE '[0-9]+$' | head -1 || true)
+  if [[ "$cpu_limit" =~ ^[0-9]+$ ]] && (( cpu_limit < 100 )); then
+    _finding_maybe_suggest "$suggest" WARN thermal "CPU speed limited to ${cpu_limit}% — thermal throttling in effect"
+  fi
+  pressure=$(grep -oE '^THERMAL_PRESSURE: [a-z]+' "$report_file" | awk '{print $2}' | head -1 || true)
+  case "$pressure" in
+    heavy|trapping|sleeping)
+      _finding_maybe_suggest "$suggest" WARN thermal "thermal pressure is ${pressure} — the system is throttling performance" ;;
+    moderate)
+      finding INFO thermal "thermal pressure is moderate" ;;
+  esac
+}
+
+# Untrusted text (plist labels and program paths are attacker-controllable)
+# made safe to embed in a finding: control characters and shell
+# metacharacters become "?", so a crafted path can never smuggle a command
+# into text an agent might copy into a shell. Square brackets go too: a path
+# ending in "[suggest: tool(args)]" would otherwise be parsed by the runner
+# as this finding's escalation hint.
+sanitize_finding_text() {
+  printf '%s' "$1" | LC_ALL=C tr -c '[:alnum:] ._/+@,:(){}~=-' '?'
+}
+
+# Persistence spot-check results (ITEM_STATUS|name|program|STATUS lines from
+# lib-assess.sh), shared by mac-security.sh and mac-startup-items.sh.
+# Usage: emit_persistence_findings <report> [suggest]
+emit_persistence_findings() {
+  local report_file="$1" suggest="${2:-}"
+  local unsigned adhoc adhoc_brew unreadable missing temp_path scripts_n capped
+  unsigned=$(grep -c '^ITEM_STATUS|.*|UNSIGNED$' "$report_file" || true)
+  adhoc=$(grep -c '^ITEM_STATUS|.*|ADHOC$' "$report_file" || true)
+  adhoc_brew=$(grep -c '^ITEM_STATUS|.*|ADHOC-BREW$' "$report_file" || true)
+  unreadable=$(grep -c '^ITEM_STATUS|.*|UNREADABLE$' "$report_file" || true)
+  missing=$(grep -c '^ITEM_STATUS|.*|MISSING$' "$report_file" || true)
+  temp_path=$(grep -c '^ITEM_STATUS|.*|TEMP-PATH$' "$report_file" || true)
+  scripts_n=$(grep -c '^ITEM_STATUS|.*|SCRIPT$' "$report_file" || true)
+  capped=$(grep -c '|CAPPED-AT-100$' "$report_file" || true)
+
+  if (( scripts_n > 0 )); then
+    finding INFO startup "${scripts_n} persistence item(s) run scripts (expected to be unsigned; verify target paths in report)"
+  fi
+  if (( adhoc_brew > 0 )); then
+    finding INFO startup "${adhoc_brew} Homebrew persistence binary(ies) use linker ad-hoc signatures (expected for brew services)"
+  fi
+
+  _persistence_items "$report_file" UNSIGNED "$suggest" WARN "unsigned binary in persistence item %s: %s"
+  (( unsigned > 5 )) && finding WARN startup "...and $((unsigned - 5)) more unsigned persistence item(s) — see report"
+  _persistence_items "$report_file" ADHOC "$suggest" WARN "ad-hoc signed or self-signed binary (no Apple / Developer ID authority) in persistence item %s: %s"
+  (( adhoc > 5 )) && finding WARN startup "...and $((adhoc - 5)) more ad-hoc or self-signed persistence item(s) — see report"
+  _persistence_items "$report_file" UNREADABLE "" INFO "cannot verify signature of root-only persistence item %s: %s (an admin can check it with codesign -v)"
+  (( unreadable > 5 )) && finding INFO startup "...and $((unreadable - 5)) more unverifiable persistence item(s) — see report"
+  _persistence_items "$report_file" TEMP-PATH "$suggest" WARN "persistence item %s runs from a temp path: %s"
+
+  if (( missing > 0 )); then
+    finding INFO startup "${missing} persistence item(s) point at missing binaries or scripts (stale entries)"
+  fi
+  if (( capped > 0 )); then
+    finding INFO startup "persistence assessment capped at 100 items — see full plist listing via investigate_startup_items"
+  fi
+  if (( unsigned == 0 && adhoc == 0 && temp_path == 0 && unreadable == 0 && capped == 0 )); then
+    finding INFO startup "all checked third-party persistence items are signed and in sane locations"
+  fi
+  return 0
+}
+
+# Up to five findings for one ITEM_STATUS class.
+_persistence_items() {
+  local report_file="$1" status="$2" suggest="$3" severity="$4" fmt="$5"
+  local line name prog msg
+  while IFS= read -r line; do
+    name=$(sanitize_finding_text "$(echo "$line" | cut -d'|' -f2)")
+    prog=$(sanitize_finding_text "$(echo "$line" | cut -d'|' -f3)")
+    # shellcheck disable=SC2059  # fmt is a fixed template from this file
+    msg=$(printf "$fmt" "$name" "$prog")
+    _finding_maybe_suggest "$suggest" "$severity" startup "$msg"
+  done < <(grep "^ITEM_STATUS|.*|${status}\$" "$report_file" | head -5)
+}
+
 # Conditional-depth checks. Expensive checks (e.g. `log show`) should only run
 # when a cheap trigger fired or the caller passed --deep. When a check is
 # skipped, record it with skip_check and print_skipped_checks emits visible

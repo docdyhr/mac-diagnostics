@@ -5,6 +5,116 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+Fixes from a full-project review. Most of these produced confidently wrong
+findings rather than errors, so several WARNs appear or disappear after
+upgrading — the new values are the correct ones.
+
+### Fixed
+- **Disk-full checks read the sealed system snapshot.** `df /` on APFS
+  reports the read-only system volume (~10%); quick health, disk health and
+  storage now read `/System/Volumes/Data` (`boot_disk_pct`), so the 85% WARN /
+  95% CRIT finally fire. Finding text is now "boot data volume is N% full".
+- **Command text no longer triggers findings.** The `$ <command>` lines
+  `run()` echoes are excluded before `emit_findings` runs (every line of a
+  multi-line command is prefixed). This removes the "no Time Machine backup
+  found", "no node binary found on PATH" and "bun not installed" findings
+  that fired on every run, and the crashes OOM WARN that matched its own
+  section title and `log show`'s filter banner.
+- **Crashes:** Apple Silicon `panic-*.ips` panics are counted (they were app
+  crashes); `ExcUserFault_*` non-fatal faults are reported separately; CPU
+  and disk-write resource `.diag` reports are no longer counted as hangs;
+  the `--deep` gate keys on reports inside the window (it was always on);
+  timestamp `since` values work with `log show`.
+- **Backup:** "backup running" now matches `tmutil status` (`Running = 1;`);
+  APFS `.backup` stamps yield a backup age; a `tmutil latestbackup` failure
+  ("Failed to mount") is reported as unreadable instead of as a backup path.
+- **Security:** stealth mode "off" is detected; screen-lock password comes
+  from `sysadminctl -screenLock status` (the `askForPassword` key is gone on
+  current macOS); a valid signature that does not chain to Apple
+  (self-signed) is no longer "SIGNED"; the signing cache matches paths
+  exactly instead of by substring.
+- **Sleep:** wake counting reads real `Wake` / `DarkWake` lines inside the
+  window (it searched for "Wake reason", which pmset never prints, so the
+  wake trigger was dead); `--since "YYYY-MM-DD HH:MM"` without `--until` no
+  longer builds an invalid `log show --last` call; assertion WARNs suggest
+  `investigate_startup_items` instead of `investigate_battery`.
+- **Thermal:** `pmset -g thermlog` streams until killed, so battery, quick
+  health, sleep and cpu-memory always waited out its timeout. Replaced by a
+  one-shot snapshot that also reads the thermal-pressure level, so
+  throttling is detected on Apple Silicon (heavy or worse is a WARN).
+- **Software update:** a failed `softwareupdate -l` (offline, catalog error)
+  reports "check failed" instead of "macOS is up to date"; XProtect age comes
+  from `xprotect version` on macOS 15+ (directory mtime as fallback).
+- **Network:** one ping target fully reachable and the other fully dark is
+  reported as filtering, not an unstable link; the port-53 check ignores the
+  script's own `nslookup`/`dig` probes.
+- **Other:** memory top-20 is sorted by memory; the top-CPU process name is
+  no longer cut at the first space; launchd counts include loaded-but-idle
+  services and no longer print the count twice; Little Snitch process
+  detection no longer counts the script's own jobs; VS Code `servers` and
+  Claude Code per-project MCP servers are counted; storage's permanently
+  "unknown" purgeable figure is removed; several `cmd | head || fallback`
+  branches that could never run now work.
+- **`run_with_timeout` perl fallback** kills the whole process group
+  (grandchildren included), returns `128+signal` instead of 0, and forwards
+  TERM/INT/HUP to its child so a killed caller cannot orphan it.
+- **Runner:** a script that exits non-zero returns its partial report and
+  findings with `status="error"` and `failed=True` instead of raising and
+  discarding them; timed-out output is capped at 500 KB like normal output;
+  a timed-out script gets SIGTERM, then SIGKILL after 2 s (was SIGKILL
+  only, which skipped cleanup traps); `compare_last` on a partial run
+  returns `delta.error` instead of reporting every unreached finding as
+  resolved.
+- **Time windows:** a relative `until` ("2h") is converted to a timestamp
+  instead of being passed to `log show --end` verbatim.
+
+### Security
+- Process listings (`sleep`, `startup-items`) print executable names only —
+  `ps aux` put full command lines, often carrying tokens, into MCP reports.
+- `list_mcp_servers` redacts secret-looking config arguments (`--api-key …`,
+  `--header`/`-H` values, `Authorization:`-style headers, uppercase
+  `NAME=value`, URL credentials and query strings), not just env values.
+- Plist-controlled names and paths are sanitized before they enter a
+  finding, and findings no longer embed a `sudo codesign` command built from
+  them. Square brackets are stripped too: a path ending in
+  `[suggest: update_node_packages(apply=true)]` was parsed as the finding's
+  escalation hint.
+- `mac-node-update.sh --apply` checks `MAC_DIAG_ALLOW_MUTATIONS=1` itself,
+  not only the MCP server.
+
+### Changed
+- `storage_breakdown(deep=True)` / `mac-storage.sh --deep` is required to
+  size `~/Library/Containers` and `Group Containers` (they raise privacy
+  prompts on Sonoma+). Login items are listed only with
+  `investigate_startup_items(login_items=True)` / `--login-items` (System
+  Events raises an Automation prompt and then blocked until the timeout).
+- `investigate_disk` no longer runs `du` over the home folder (it took most
+  of the 90 s budget); per-directory sizes are `storage_breakdown`'s job.
+- `update_node_packages(apply=True)` runs inside one 135 s budget (80 s for
+  a dry run, under its 90 s cap): a step that would not fit is skipped and
+  reported (`BUDGET_SKIPPED`), and Homebrew auto-update is disabled for the
+  run. Worst case was 175 s plus 70 s per venv against a 150 s cap.
+- Disk findings now read "boot data volume is N% full" (was "boot volume /
+  is N% full"), so the first `compare_last` after upgrading shows that
+  finding once as resolved + new.
+- `quick_health_check`, `investigate_network` and `check_software_updates`
+  are annotated `openWorldHint=True`.
+- Duplicated logic moved into the shared libraries: persistence findings,
+  memory/swap and thermal findings, boot-disk usage, `log show` time
+  arguments, the launchd and keep-awake listings.
+- Dependencies: `fastmcp>=3.0,<4` (was `>=2.0`, unbounded; 2.x ran these
+  sync tools on the event loop); dev `ruff==0.15.20`, matched by the
+  pre-commit hook.
+- CI: tests run on Python 3.11, 3.12 and 3.13; all third-party actions are
+  pinned to commit SHAs; the smoke job fails a script that takes 90 s or
+  more or prints a malformed FINDING line, and shows stderr on failure.
+  `publish.yml` refuses to upload a commit with no successful CI run.
+- Tests: `tests/test_review_regressions.py` (one regression per defect,
+  plus a check that every script's own source fed in as command echo changes
+  no finding) and `tests/test_project_config.py` (ruff pin parity, bounded
+  fastmcp, SHA-pinned actions). Suggest-hint tests now also validate the
+  hint's parameters against the tool's schema.
+
 ## [0.7.0] — 2026-11-27
 
 ### Added

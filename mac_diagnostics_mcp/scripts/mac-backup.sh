@@ -54,6 +54,8 @@ emit_findings() {
   age=$(grep -oE '^LAST_BACKUP_AGE_DAYS: [0-9]+' "$report_file" | grep -oE '[0-9]+' | head -1 || true)
   if grep -q '^LAST_BACKUP: none' "$report_file" && ! grep -q '^DESTINATION: none' "$report_file"; then
     finding WARN backup "a destination is configured but no completed backup was found"
+  elif grep -q '^LAST_BACKUP: unknown' "$report_file" && ! grep -q '^DESTINATION: none' "$report_file"; then
+    finding WARN backup "last backup could not be read (destination unreachable, or Full Disk Access missing)"
   elif [[ "$age" =~ ^[0-9]+$ ]]; then
     if (( age > 7 )); then
       finding CRIT backup "last successful Time Machine backup is ${age} days old"
@@ -103,23 +105,33 @@ run "Time Machine configuration and status" \
   bash -c '
     dest=$(tmutil destinationinfo 2>/dev/null | grep -E "^(Name|Mount Point)" | sed "s/^[^:]*: *//" | paste -sd " / " - || true)
     echo "DESTINATION: ${dest:-none}"
-    running=$(tmutil status 2>/dev/null | grep -c "\"Running\" = 1" || true)
+    running=$(tmutil status 2>/dev/null | grep -cE "^[[:space:]]*\"?Running\"? = 1;" || true)
     echo "BACKUP_RUNNING: $([ "$running" -gt 0 ] && echo yes || echo no)"
     auto=$(defaults read /Library/Preferences/com.apple.TimeMachine AutoBackup 2>/dev/null || echo unknown)
     echo "AUTO_BACKUP: $auto"
   '
 
-# Last backup age: the latestbackup path ends in YYYY-MM-DD-HHMMSS.
+# Last backup age: the latestbackup path ends in YYYY-MM-DD-HHMMSS, with a
+# ".backup" suffix on APFS destinations (Big Sur+). tmutil exits 0 even when
+# it fails ("Failed to mount backup destination"), so only a path counts as
+# a backup; any other output is "unknown", never "none".
 # shellcheck disable=SC2016
 run "Last successful backup" \
   bash -c '
-    latest=$(tmutil latestbackup 2>/dev/null || true)
-    if [[ -z "$latest" ]]; then
+    raw=$(tmutil latestbackup 2>&1 || true)
+    latest=$(printf "%s\n" "$raw" | grep -E "^/" | tail -1 || true)
+    if [[ -z "$raw" ]]; then
       echo "LAST_BACKUP: none"
       echo "LAST_BACKUP_AGE_DAYS: none"
+    elif [[ -z "$latest" ]]; then
+      echo "tmutil: $(printf "%s" "$raw" | head -1)"
+      echo "LAST_BACKUP: unknown"
+      echo "LAST_BACKUP_AGE_DAYS: unknown"
     else
       echo "LAST_BACKUP: $latest"
       stamp=$(basename "$latest")
+      stamp=${stamp%.backup}
+      stamp=${stamp%.inprogress}
       epoch=$(date -j -f "%Y-%m-%d-%H%M%S" "$stamp" "+%s" 2>/dev/null || echo 0)
       if [[ "$stamp" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6}$ ]] && (( epoch > 0 )); then
         echo "LAST_BACKUP_AGE_DAYS: $(( ($(date +%s) - epoch) / 86400 ))"

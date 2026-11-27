@@ -20,7 +20,8 @@
 #   `python3`, `node`, `ruby`, ...) to inspect the actual target script/path or
 #   `-c` inline command for `/tmp` paths.
 # - Distinguishes Apple/Developer-ID signatures (`SIGNED`) from linker ad-hoc
-#   signatures (`ADHOC-BREW` under Homebrew prefixes, `ADHOC` elsewhere).
+#   signatures (`ADHOC-BREW` under Homebrew prefixes, `ADHOC` elsewhere);
+#   a valid signature that does not chain to Apple (self-signed) is `ADHOC`.
 
 export LC_ALL=C
 export LANG=C
@@ -91,7 +92,9 @@ _classify_path() {
 
   if [[ -f "$cache_file" ]]; then
     local cached
-    cached=$(grep -F "${target}|" "$cache_file" | head -1 | cut -d'|' -f2 || true)
+    # Exact match on the path field: a substring match would hand
+    # /bin/tool the verdict cached for /Users/x/bin/tool.
+    cached=$(awk -F'|' -v t="$target" '$1 == t {print $2; exit}' "$cache_file" 2>/dev/null || true)
     if [[ -n "$cached" ]]; then
       echo "$cached"
       return
@@ -111,8 +114,13 @@ _classify_path() {
           result="ADHOC"
           ;;
       esac
-    else
+    elif codesign -v -R='anchor apple or anchor apple generic' "$target" 2>/dev/null; then
+      # Chains to Apple's root: Apple, App Store, or Developer ID.
       result="SIGNED"
+    else
+      # Valid signature from a certificate that does not chain to Apple
+      # (self-signed / private CA) — no better than ad-hoc for trust.
+      result="ADHOC"
     fi
   fi
 

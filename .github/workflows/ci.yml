@@ -6,14 +6,17 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   lint:
     name: Lint (ubuntu)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
 
@@ -35,14 +38,19 @@ jobs:
           shellcheck --shell=bash mac_diagnostics_mcp/scripts/*.sh
 
   test:
-    name: Test (macOS)
+    name: Test (macOS, Python ${{ matrix.python-version }})
     runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # requires-python floor plus the newer interpreters users run.
+        python-version: ["3.11", "3.12", "3.13"]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.11"
+          python-version: ${{ matrix.python-version }}
 
       - name: Install dev dependencies
         run: pip install ".[dev]"
@@ -51,25 +59,44 @@ jobs:
         run: pytest
 
       - name: Smoke test diagnostic scripts
+        # Each script runs for real on the runner. Beyond "it ran", check the
+        # contracts a broken script violates quietly: runtime stays under the
+        # MCP runner's 90s cap, the report keeps its header and findings
+        # section, every FINDING line parses, and stderr is shown on failure.
         run: |
           set -euo pipefail
           for script in mac_diagnostics_mcp/scripts/mac-*.sh; do
             name=$(basename "$script")
             echo "=== smoke: $name"
             out=$(mktemp)
+            err=$(mktemp)
             out_dir=$(mktemp -d)
-            "$script" --stdout --out "$out_dir/report" >"$out" 2>/dev/null || {
+            start=$(date +%s)
+            "$script" --stdout --out "$out_dir/report" >"$out" 2>"$err" || {
               echo "::error::$name exited non-zero"
+              cat "$err"
               exit 1
             }
+            secs=$(( $(date +%s) - start ))
+            echo "    ${secs}s"
             rm -rf "$out_dir"
-            # Every report must have a header and the findings section
+            if (( secs >= 90 )); then
+              echo "::error::$name took ${secs}s — over the 90s MCP runner cap"
+              exit 1
+            fi
             # Header convention: first line is "macOS <thing> ... Report"
-            # (or the Quick Health Check banner) — match the convention,
-            # not a whitelist of specific report names.
+            # (or the Quick Health Check banner).
             head -5 "$out" | grep -q "Report\|Quick Health Check" \
               || { echo "::error::$name: missing report header"; exit 1; }
             grep -q "Machine-readable findings" "$out" \
               || { echo "::error::$name: missing findings section"; exit 1; }
-            rm -f "$out"
+            # Every FINDING line must match the parser's grammar, or the MCP
+            # layer silently drops it.
+            bad=$(grep '^FINDING:' "$out" | grep -vE '^FINDING:(INFO|WARN|CRIT):[a-z0-9-]+: .+' || true)
+            if [[ -n "$bad" ]]; then
+              echo "::error::$name: malformed FINDING line(s):"
+              echo "$bad"
+              exit 1
+            fi
+            rm -f "$out" "$err"
           done

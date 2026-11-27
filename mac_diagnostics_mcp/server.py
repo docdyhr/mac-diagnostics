@@ -35,6 +35,10 @@ READ_ONLY = {
     "openWorldHint": False,
 }
 
+# Read-only tools that also talk to outside hosts (ping/DNS/HTTPS to public
+# endpoints, Apple's software-update catalog).
+READ_ONLY_OPEN_WORLD = {**READ_ONLY, "openWorldHint": True}
+
 # update_node_packages(apply=True) runs brew/npm/pip upgrades. Annotated so
 # clients gate it behind user confirmation, and gated at runtime behind
 # MAC_DIAG_ALLOW_MUTATIONS=1 as a second line of defense.
@@ -65,7 +69,7 @@ def triage(symptom: str) -> TriageResult:
     return triage_plan(symptom)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@mcp.tool(annotations=READ_ONLY_OPEN_WORLD)
 def quick_health_check(
     compare_last: bool = False, include_report: bool = True
 ) -> DiagnosticResult:
@@ -156,8 +160,8 @@ def investigate_disk(
     compare_last: bool = False,
     include_report: bool = True,
 ) -> DiagnosticResult:
-    """Check disk health (SMART status), free space, storage breakdown, and Time Machine
-    state.
+    """Check disk health (SMART status), free space on the boot data volume, and
+    Time Machine state. For per-directory sizes use storage_breakdown.
 
     Args:
         verbose: Include detailed per-partition info for every disk node
@@ -172,7 +176,7 @@ def investigate_disk(
     )
 
 
-@mcp.tool(annotations=READ_ONLY)
+@mcp.tool(annotations=READ_ONLY_OPEN_WORLD)
 def investigate_network(
     compare_last: bool = False, include_report: bool = True
 ) -> DiagnosticResult:
@@ -283,23 +287,28 @@ def investigate_battery(
 @mcp.tool(annotations=READ_ONLY)
 def investigate_startup_items(
     assess: bool = True,
+    login_items: bool = False,
     compare_last: bool = False,
     include_report: bool = True,
 ) -> DiagnosticResult:
-    """List all launch agents, launch daemons, and login items.
+    """List launch agents and launch daemons (and, on request, login items).
     Identifies third-party services loaded at startup that may affect performance or
-    privacy.
+    privacy. Login items need login_items=True because querying System Events
+    raises a macOS Automation permission prompt.
 
     Args:
         assess: Also spot-check third-party persistence items for unsigned/ad-hoc
             binaries, interpreter-wrapped payloads, and temp-path programs
             (default: True). Set False for a faster, inventory-only listing.
+        login_items: Also list login items via System Events. Off by default:
+            the first call raises a macOS Automation permission prompt
         compare_last: Diff findings against the previous run with the same parameters
         include_report: Include the full prose report (set False for low-token sweeps)
     """
     return run_diagnostic_structured(
         "mac-startup-items.sh",
         assess=assess,
+        login_items=login_items,
         compare_last=compare_last,
         include_report=include_report,
     )
@@ -353,21 +362,27 @@ def backup_audit(
 
 @mcp.tool(annotations=READ_ONLY)
 def storage_breakdown(
-    compare_last: bool = False, include_report: bool = True
+    deep: bool = False,
+    compare_last: bool = False,
+    include_report: bool = True,
 ) -> DiagnosticResult:
-    """Break down what is consuming the boot volume.
+    """Break down what is consuming the boot data volume.
 
-    Overall usage, purgeable space, local Time Machine snapshots, and the
+    Overall usage of the data volume, local Time Machine snapshots, and the
     size of the usual heavyweight directories (Xcode DerivedData,
-    CoreSimulator, Containers, Docker, iOS backups, Downloads, caches).
+    CoreSimulator, Docker, iOS backups, Downloads, caches). App containers
+    (~/Library/Containers, Group Containers) are only measured with
+    deep=True, because reading them can raise macOS privacy prompts.
     Follow-up for "the disk is full — of what?" after investigate_disk.
 
     Args:
+        deep: Also size app container folders (may trigger privacy prompts)
         compare_last: Diff findings against the previous run with the same parameters
         include_report: Include the full prose report (set False for low-token sweeps)
     """
     return run_diagnostic_structured(
         "mac-storage.sh",
+        deep=deep,
         compare_last=compare_last,
         include_report=include_report,
     )
@@ -394,7 +409,7 @@ def wifi_quality(
     )
 
 
-@mcp.tool(annotations=READ_ONLY)
+@mcp.tool(annotations=READ_ONLY_OPEN_WORLD)
 def check_software_updates(
     compare_last: bool = False, include_report: bool = True
 ) -> DiagnosticResult:
@@ -491,6 +506,7 @@ def update_node_packages(
             "status": "refused",
             "timed_out": False,
             "truncated": False,
+            "failed": False,
             "findings": [
                 {
                     "severity": "WARN",

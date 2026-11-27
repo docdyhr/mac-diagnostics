@@ -30,8 +30,8 @@ Options:
 
 Examples:
   $0 --stdout                              # dry-run: show what needs updating
-  $0 --stdout --apply                      # apply npm and bun updates
-  $0 --stdout --apply --include-mcp-venvs  # also update Python MCP venvs
+  MAC_DIAG_ALLOW_MUTATIONS=1 $0 --stdout --apply                      # apply npm and bun updates
+  MAC_DIAG_ALLOW_MUTATIONS=1 $0 --stdout --apply --include-mcp-venvs  # also Python MCP venvs
 EOF
 }
 
@@ -48,12 +48,53 @@ done
 
 BREW_PREFIX="$(detect_brew_prefix)"
 UPDATE_ERRORS=0
+BUDGET_SKIPPED=0
+
+# Mutations need an explicit opt-in here too, not only in the MCP server:
+# the script is runnable on its own, and a second guard costs nothing.
+ALLOW_MUTATIONS_ENV=MAC_DIAG_ALLOW_MUTATIONS
+if (( APPLY )) && [[ "${MAC_DIAG_ALLOW_MUTATIONS:-}" != "1" && -z "${MAC_DIAG_FINDINGS_FIXTURE:-}" ]]; then
+  echo "Refusing --apply: set ${ALLOW_MUTATIONS_ENV}=1 to allow brew/npm/pip upgrades." >&2
+  exit 2
+fi
+
+# Never let Homebrew run its own auto-update (minutes, network) inside a
+# bounded call; `brew upgrade bun` only needs the already-fetched formula.
+export HOMEBREW_NO_AUTO_UPDATE=1
+
+# One wall-clock budget for the whole run. The MCP runner kills an apply run
+# at 150s (MUTATION_TIMEOUT_SECS) and a dry run at 90s (SCRIPT_TIMEOUT_SECS);
+# every step's timeout is capped by what is left, and a step with too little
+# left is skipped and reported, never cut off mid-upgrade by the outer kill.
+if (( APPLY )); then
+  BUDGET_SECS="${MAC_DIAG_BUDGET_SECS:-135}"
+else
+  BUDGET_SECS="${MAC_DIAG_BUDGET_SECS:-80}"
+fi
+DEADLINE=$(( $(date +%s) + BUDGET_SECS ))
+# step_timeout <nominal>: prints the timeout to use, or 0 when out of budget.
+step_timeout() {
+  local left=$(( DEADLINE - $(date +%s) - 5 ))
+  if (( left < 10 )); then
+    echo 0
+  elif (( left < $1 )); then
+    echo "$left"
+  else
+    echo "$1"
+  fi
+}
 
 emit_findings() {
   local report_file="$1"
 
   local errs outdated
   errs=$(grep -oE '^UPDATE_ERRORS: [0-9]+' "$report_file" | grep -oE '[0-9]+' | head -1 || true)
+
+  local skipped
+  skipped=$(grep -oE '^BUDGET_SKIPPED: [0-9]+' "$report_file" | grep -oE '[0-9]+' | head -1 || true)
+  if [[ "$skipped" =~ ^[0-9]+$ ]] && (( skipped > 0 )); then
+    finding WARN packages "${skipped} step(s) skipped — the run's time budget ran out; re-run to finish"
+  fi
 
   if grep -q '^MODE: APPLY' "$report_file"; then
     if [[ "$errs" =~ ^[0-9]+$ ]] && (( errs > 0 )); then
@@ -148,13 +189,17 @@ if [[ "$APPLY" -eq 1 ]]; then
   fi
   BEFORE_BUN="$(ls -1 "$HOME/.bun/bin" 2>/dev/null || echo '(empty)')"
 
-  # Update bun (Homebrew-managed, bounded to 45s so total fits under 150s MCP limit)
+  # Update bun (Homebrew-managed), bounded by the remaining budget.
   {
     section "Upgrading bun (Homebrew)"
-    echo "\$ brew upgrade bun"
+    echo "\$ HOMEBREW_NO_AUTO_UPDATE=1 brew upgrade bun"
     echo
-    if command -v brew >/dev/null 2>&1 && brew list bun &>/dev/null; then
-      if ! run_with_timeout 45 brew upgrade bun 2>&1; then
+    t=$(step_timeout 45)
+    if (( t == 0 )); then
+      echo "SKIPPED: brew upgrade bun (time budget exhausted)"
+      BUDGET_SKIPPED=$((BUDGET_SKIPPED + 1))
+    elif command -v brew >/dev/null 2>&1 && run_with_timeout 10 brew list bun &>/dev/null; then
+      if ! run_with_timeout "$t" brew upgrade bun 2>&1; then
         echo "brew upgrade bun: failed or timed out"
         UPDATE_ERRORS=$((UPDATE_ERRORS + 1))
       fi
@@ -169,7 +214,11 @@ if [[ "$APPLY" -eq 1 ]]; then
     else
       echo "\$ $BREW_PREFIX/bin/npm update -g --prefix $BREW_PREFIX"
       echo
-      if ! run_with_timeout 60 "$BREW_PREFIX/bin/npm" update -g --prefix "$BREW_PREFIX" 2>&1; then
+      t=$(step_timeout 60)
+      if (( t == 0 )); then
+        echo "SKIPPED: npm update -g (time budget exhausted)"
+        BUDGET_SKIPPED=$((BUDGET_SKIPPED + 1))
+      elif ! run_with_timeout "$t" "$BREW_PREFIX/bin/npm" update -g --prefix "$BREW_PREFIX" 2>&1; then
         echo "npm update -g reported errors or timed out"
         UPDATE_ERRORS=$((UPDATE_ERRORS + 1))
       fi
@@ -177,8 +226,9 @@ if [[ "$APPLY" -eq 1 ]]; then
   } >> "$REPORT"
 
   AFTER_NPM=""
-  if [[ -x "$BREW_PREFIX/bin/npm" ]]; then
-    AFTER_NPM="$(run_with_timeout 20 "$BREW_PREFIX/bin/npm" list -g --depth=0 --prefix "$BREW_PREFIX" 2>/dev/null || echo '(npm list failed)')"
+  t=$(step_timeout 20)
+  if [[ -x "$BREW_PREFIX/bin/npm" ]] && (( t > 0 )); then
+    AFTER_NPM="$(run_with_timeout "$t" "$BREW_PREFIX/bin/npm" list -g --depth=0 --prefix "$BREW_PREFIX" 2>/dev/null || echo '(npm list failed)')"
   fi
   AFTER_BUN="$(ls -1 "$HOME/.bun/bin" 2>/dev/null || echo '(empty)')"
 
@@ -209,7 +259,7 @@ if [[ "$APPLY" -eq 1 ]]; then
 else
   {
     section "Dry-run complete — no changes made"
-    echo "Review the 'npm outdated' output above, then re-run with --apply to update."
+    echo "Review the 'npm outdated' output above, then re-run with MAC_DIAG_ALLOW_MUTATIONS=1 and --apply to update."
     echo
     echo "What --apply does:"
     echo "  1. brew upgrade bun         (updates bun binary)"
@@ -224,14 +274,23 @@ if [[ "$INCLUDE_MCP_VENVS" -eq 1 ]]; then
     if [[ ! -f "$CONFIG" ]]; then
       echo "Claude Desktop config not found: $CONFIG"
     else
-      if ! MCP_APPLY="$APPLY" MCP_CONFIG_PATH="$CONFIG" python3 << 'PYEOF'
+      if ! MCP_APPLY="$APPLY" MCP_CONFIG_PATH="$CONFIG" MCP_DEADLINE="$DEADLINE" python3 << 'PYEOF'
 import json
 import os
 import subprocess
 import sys
+import time
 
 config_path = os.environ["MCP_CONFIG_PATH"]
 apply = os.environ.get("MCP_APPLY", "0") == "1"
+deadline = int(os.environ.get("MCP_DEADLINE", "0")) or (time.time() + 135)
+
+
+def budget(nominal):
+    # Seconds this step may take, or 0 when the run's budget is spent.
+    left = deadline - time.time() - 5
+    return 0 if left < 10 else min(nominal, left)
+
 
 try:
     with open(config_path, encoding="utf-8") as f:
@@ -267,12 +326,16 @@ for python_cmd, server_name in seen_pythons.items():
         print(f"  SKIP: python binary not found: {python_cmd}\n")
         continue
 
+    t = budget(25)
+    if not t:
+        print("  BUDGET_SKIP: pip list --outdated (time budget exhausted)\n")
+        continue
     try:
         result = subprocess.run(
             [python_cmd, "-m", "pip", "list", "--outdated"],
             capture_output=True,
             text=True,
-            timeout=25,
+            timeout=t,
         )
     except subprocess.TimeoutExpired:
         print("  WARNING: pip list --outdated timed out\n")
@@ -285,14 +348,17 @@ for python_cmd, server_name in seen_pythons.items():
         if apply:
             lines = outdated_output.split("\n")[2:]
             pkgs = [line.split()[0] for line in lines if line.strip()]
-            if pkgs:
+            t = budget(45)
+            if pkgs and not t:
+                print("  BUDGET_SKIP: pip install --upgrade (time budget exhausted)")
+            elif pkgs:
                 print(f"\n  Upgrading: {' '.join(pkgs)}")
                 try:
                     up = subprocess.run(
                         [python_cmd, "-m", "pip", "install", "--upgrade"] + pkgs,
                         capture_output=True,
                         text=True,
-                        timeout=45,
+                        timeout=t,
                     )
                     print(up.stdout.strip())
                     if up.returncode != 0:
@@ -316,6 +382,8 @@ PYEOF
   } >> "$REPORT"
 fi
 
+BUDGET_SKIPPED=$(( BUDGET_SKIPPED + $(grep -c 'BUDGET_SKIP: ' "$REPORT" || true) ))
 echo "UPDATE_ERRORS: $UPDATE_ERRORS" >> "$REPORT"
+echo "BUDGET_SKIPPED: $BUDGET_SKIPPED" >> "$REPORT"
 
 finish_report

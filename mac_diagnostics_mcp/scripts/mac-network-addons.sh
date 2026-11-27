@@ -189,7 +189,9 @@ run "Little Snitch status" \
     echo "LS_PRESENT: yes"
     echo "LS_VERSION: $(defaults read "/Applications/Little Snitch.app/Contents/Info" CFBundleShortVersionString 2>/dev/null || echo unknown)"
 
-    n=$(pgrep -fi "little snitch" 2>/dev/null | wc -l | tr -d " ")
+    # Match executable paths (comm), not argv: pgrep -f also counts this
+    # script'"'"'s own sibling jobs, whose command lines name the app path.
+    n=$(ps -axo comm= 2>/dev/null | grep -ciE "little ?snitch" || true)
     echo "LS_PROCESSES: $n"
 
     sysext=$(systemextensionsctl list 2>/dev/null || true)

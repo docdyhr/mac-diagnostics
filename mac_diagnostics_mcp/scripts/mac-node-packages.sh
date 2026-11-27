@@ -40,7 +40,7 @@ emit_findings() {
   local report_file="$1"
 
   local installs outdated
-  if grep -q 'node not found on PATH' "$report_file"; then
+  if grep -q '^NODE_FOUND: no' "$report_file"; then
     finding WARN node "no node binary found on PATH"
   else
     installs=$(grep -cE '^  v[0-9]+\.[0-9]+\.[0-9]+ ' "$report_file" || true)
@@ -52,7 +52,7 @@ emit_findings() {
     finding --suggest "update_node_packages" INFO node "${outdated} global npm package(s) have updates available"
   fi
 
-  if grep -q 'bun not found on PATH' "$report_file"; then
+  if grep -q '^BUN_FOUND: no' "$report_file"; then
     finding INFO bun "bun not installed"
   fi
 }
@@ -87,7 +87,7 @@ check_findings_fixture
 init_report "mac-node-packages" "macOS Node.js / Bun Package Audit Report"
 
 run --timeout 15 "Active node binary and version" \
-  bash -c "command -v node 2>/dev/null && node --version 2>/dev/null || echo 'node not found on PATH'"
+  bash -c "if command -v node >/dev/null 2>&1; then command -v node; node --version 2>/dev/null; echo 'NODE_FOUND: yes'; else echo 'node not found on PATH'; echo 'NODE_FOUND: no'; fi"
 
 # shellcheck disable=SC2016
 run --timeout 15 "All Node.js installations found on PATH" \
@@ -200,7 +200,9 @@ run --timeout 15 "Bun: version and global tools" \
     bun_bin=$(command -v bun 2>/dev/null || true)
     if [[ -z "$bun_bin" ]]; then
       echo "bun not found on PATH"
+      echo "BUN_FOUND: no"
     else
+      echo "BUN_FOUND: yes"
       echo "\$ command -v bun"
       echo "$bun_bin"
       echo

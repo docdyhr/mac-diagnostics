@@ -41,7 +41,11 @@ the server itself becoming smart, stateful, or unpredictable.
   (`update_node_packages`). This is a diagnostics tool, not a repair tool.
 - A GUI, daemon, or background monitoring process.
 
-## 3. Current state (v0.2.0)
+## 3. Baseline at planning time (v0.2.0)
+
+This section is the starting point the priorities below were set against,
+kept for the record; the shipped state is the version line at the top and
+the rows marked ✅ in §5.
 
 **Diagnostics** (script + MCP tool each): quick health, sleep, CPU/memory,
 disk health, network, crashes, battery, startup items, MCP server audit,
@@ -214,6 +218,13 @@ full security audit.
 - **0.6.0** — Backlog item 16: network security checks. Also fixes a
   pre-existing smoke-test header whitelist that left CI red since 0.4.0,
   and the packet-loss findings that could never fire.
+- **Unreleased** — full-project review fixes: findings that never fired or
+  fired on every run (APFS data-volume usage, command-text self-matches,
+  stealth mode, screen lock, backup state, crash/hang/panic classification,
+  wake counting), argv and MCP-config secret leaks, streaming
+  `pmset -g thermlog` replaced by a one-shot thermal snapshot (which also
+  closes open question 4), partial reports kept on script failure, and CI
+  hardening (Python matrix, SHA-pinned actions, pinned ruff).
 - Backlog items are promoted only after the previous release ships and the
   changelog is reviewed against §3's gap list.
 
@@ -232,5 +243,9 @@ full security audit.
 3. Does conditional depth change the findings contract version? Proposal:
    treat `suggest:` and `SKIPPED:` as additive, contract stays v1;
    revisit if a client needs to distinguish.
-4. Thermal checks (#11) require `sudo powermetrics` on Apple Silicon —
-   acceptable to degrade to `pmset -g therm` only, or drop the feature?
+4. ~~Thermal checks (#11) require `sudo powermetrics` on Apple Silicon —
+   acceptable to degrade to `pmset -g therm` only, or drop the feature?~~
+   **Resolved 2026-11-27**: no sudo needed. `THERMAL_STATE_CMD` combines
+   `pmset -g therm` (Intel `CPU_Speed_Limit`) with the
+   `com.apple.system.thermalpressurelevel` notification (nominal → sleeping),
+   which reports throttling on Apple Silicon; heavy or worse is a WARN.

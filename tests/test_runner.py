@@ -194,7 +194,12 @@ class TestTimeoutHandling:
         proc = FakeProc()
         with patch(f"{RUNNER}.os.killpg") as mock_killpg:
             _kill_process_tree(proc)
-        mock_killpg.assert_called_once_with(424242, signal.SIGKILL)
+        # TERM first (catchable: lets the perl timeout fallback forward it to
+        # its own process group), then KILL.
+        assert mock_killpg.call_args_list == [
+            ((424242, signal.SIGTERM),),
+            ((424242, signal.SIGKILL),),
+        ]
         assert proc.killed is False
 
 

@@ -48,29 +48,8 @@ emit_findings() {
     finding INFO memory "${skipped_n} expensive unified-log check(s) skipped — no trigger; re-run with deep=true to force"
   fi
 
-  local mem_free_pct
-  mem_free_pct=$(grep -oE 'free percentage:[[:space:]]+[0-9]+%' "$report_file" | grep -oE '[0-9]+' | head -1 || true)
-  if [[ "$mem_free_pct" =~ ^[0-9]+$ ]]; then
-    if (( mem_free_pct < 10 )); then
-      finding CRIT memory "system-wide memory free is ${mem_free_pct}% — severe memory pressure"
-    elif (( mem_free_pct < 30 )); then
-      finding WARN memory "system-wide memory free is ${mem_free_pct}%"
-    else
-      finding INFO memory "system-wide memory free is ${mem_free_pct}%"
-    fi
-  fi
-
-  local swap_used
-  swap_used=$(grep -oE 'used = [0-9]+([.,][0-9]+)?M' "$report_file" | head -1 | grep -oE '[0-9]+' | head -1 || true)
-  if [[ "$swap_used" =~ ^[0-9]+$ ]] && (( swap_used > 1024 )); then
-    finding WARN memory "swap in use: ${swap_used} MB"
-  fi
-
-  local cpu_limit
-  cpu_limit=$(grep -oE 'CPU_Speed_Limit[[:space:]]*=[[:space:]]*[0-9]+' "$report_file" | grep -oE '[0-9]+$' | head -1 || true)
-  if [[ "$cpu_limit" =~ ^[0-9]+$ ]] && (( cpu_limit < 100 )); then
-    finding WARN thermal "CPU speed limited to ${cpu_limit}% — thermal throttling in effect"
-  fi
+  emit_memory_findings "$report_file"
+  emit_thermal_findings "$report_file"
 
   local top_line top_cpu top_proc
   top_line=$(grep -oE '^TOP_CPU_PROC: [0-9]+ .+' "$report_file" | head -1 || true)
@@ -106,9 +85,9 @@ EOF
 check_findings_fixture
 init_report "mac-cpu-memory" "macOS CPU / Memory Diagnostic Report" "Since: $SINCE"
 
-LOG_TIME_ARGS=(--last "$SINCE")
+set_log_time_args "$SINCE"
 
-# Capture memory_pressure, swapusage, and thermlog once in parallel so they
+# Capture memory_pressure, swapusage, and the thermal state once in parallel so they
 # drive the conditional-depth gate AND populate their report sections without
 # running each command twice.
 MEMP_RAW="$JOBS_DIR/mempressure.raw"
@@ -118,7 +97,7 @@ THERM_RAW="$JOBS_DIR/therm.raw"
 _p1=$!
 ( run_with_timeout 5 sysctl vm.swapusage >"$SWAP_RAW" 2>&1 || true ) &
 _p2=$!
-( run_with_timeout 8 pmset -g thermlog >"$THERM_RAW" 2>&1 || true ) &
+( run_with_timeout 8 bash -c "$THERMAL_STATE_CMD" >"$THERM_RAW" 2>&1 || true ) &
 _p3=$!
 wait "$_p1" "$_p2" "$_p3" 2>/dev/null || true
 
@@ -134,12 +113,12 @@ run "Top 20 processes by CPU right now" \
   bash -c '
     out=$(ps -arcwwwxo "pid %cpu %mem command" 2>/dev/null | head -21 || true)
     echo "$out"
-    top_row=$(echo "$out" | awk "NR==2 {pct=\$2; sub(/\\..*/, \"\", pct); print pct, \$4}")
+    top_row=$(echo "$out" | awk "NR==2 {pct=\$2; sub(/\\..*/, \"\", pct); \$1=\$2=\$3=\"\"; sub(/^ +/, \"\"); print pct, \$0}")
     [[ -n "$top_row" ]] && echo "TOP_CPU_PROC: $top_row"
   '
 
 run "Top 20 processes by memory right now" \
-  bash -c "ps -arcwwwxo 'pid %mem rss command' 2>/dev/null | sort -rk2 | head -21"
+  bash -c "ps -amcwwwxo 'pid %mem rss command' 2>/dev/null | head -21"
 
 append_job_section "Memory pressure status" "memory_pressure" "$MEMP_RAW"
 run "Virtual memory statistics" vm_stat
@@ -148,12 +127,14 @@ append_job_section "Swap usage" "sysctl vm.swapusage" "$SWAP_RAW"
 mem_free_now=$(grep -oE 'free percentage:[[:space:]]+[0-9]+%' "$MEMP_RAW" | grep -oE '[0-9]+' | head -1 || true)
 swap_now=$(grep -oE 'used = [0-9]+([.,][0-9]+)?M' "$SWAP_RAW" | head -1 | grep -oE '[0-9]+' | head -1 || true)
 cpu_limit_now=$(grep -oE 'CPU_Speed_Limit[[:space:]]*=[[:space:]]*[0-9]+' "$THERM_RAW" | grep -oE '[0-9]+$' | head -1 || true)
+therm_now=$(grep -oE '^THERMAL_PRESSURE: [a-z]+' "$THERM_RAW" | awk '{print $2}' | head -1 || true)
 RUN_LOG_SHOW=0
 (( DEEP )) && RUN_LOG_SHOW=1
 [[ "$mem_free_now" =~ ^[0-9]+$ ]] && (( mem_free_now < 30 )) && RUN_LOG_SHOW=1
 [[ "$swap_now" =~ ^[0-9]+$ ]] && (( swap_now > 1024 )) && RUN_LOG_SHOW=1
 [[ "$cpu_limit_now" =~ ^[0-9]+$ ]] && (( cpu_limit_now < 100 )) && RUN_LOG_SHOW=1
-echo "log-show gate: RUN_LOG_SHOW=$RUN_LOG_SHOW (mem_free_now=${mem_free_now:-?} swap_now=${swap_now:-?} cpu_limit_now=${cpu_limit_now:-?} deep=$DEEP)" >&2
+case "${therm_now:-}" in heavy|trapping|sleeping) RUN_LOG_SHOW=1 ;; esac
+echo "log-show gate: RUN_LOG_SHOW=$RUN_LOG_SHOW (mem_free_now=${mem_free_now:-?} swap_now=${swap_now:-?} cpu_limit_now=${cpu_limit_now:-?} therm_now=${therm_now:-?} deep=$DEEP)" >&2
 
 if (( RUN_LOG_SHOW )); then
   run --timeout 35 "Memory pressure events (unified log)" \
@@ -168,7 +149,7 @@ else
   skip_check "CPU throttle / thermal events (unified log)"
 fi
 
-append_job_section "Thermal state (pmset)" "pmset -g thermlog" "$THERM_RAW"
+append_job_section "Thermal state (pmset)" "pmset -g therm; notifyutil -g com.apple.system.thermalpressurelevel" "$THERM_RAW"
 
 collect_jobs
 print_skipped_checks >> "$REPORT"

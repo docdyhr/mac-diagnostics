@@ -226,7 +226,12 @@ class TestSuggestionHints:
     tool registry at test time.
     """
 
-    HINT_RE = re.compile(r"""finding\s+--suggest\s+"([a-z_]+)(?:\(|"| )""")
+    # Hints appear as `finding --suggest "tool(args)"` or as the suggest
+    # argument of a shared emitter: `emit_*_findings "$report_file" "tool(args)"`.
+    HINT_RE = re.compile(
+        r"""(?:finding\s+--suggest|emit_\w+_findings\s+"\$report_file")\s+"""
+        r""""([a-z_]+)(?:\(((?:[^)"\\]|\\.)*)\))?"""
+    )
 
     def _hints(self):
         found = []
@@ -235,8 +240,23 @@ class TestSuggestionHints:
                 if line.lstrip().startswith("#"):
                     continue
                 for m in self.HINT_RE.finditer(line):
-                    found.append((script.name, lineno, m.group(1)))
+                    found.append((script.name, lineno, m.group(1), m.group(2) or ""))
         return found
+
+    def test_hint_params_exist_on_the_tool(self):
+        async def body(client):
+            return {
+                t.name: set((t.inputSchema or {}).get("properties", {}))
+                for t in await client.list_tools()
+            }
+
+        params = run(body)
+        for script, lineno, tool, args in self._hints():
+            for arg in filter(None, (a.strip() for a in args.split(","))):
+                key = arg.split("=", 1)[0]
+                assert key in params[tool], (
+                    f"{script}:{lineno}: {tool}({args}) — {key!r} is not a parameter"
+                )
 
     def test_hints_exist(self):
         assert self._hints(), "expected at least one --suggest hint in scripts"
@@ -246,7 +266,7 @@ class TestSuggestionHints:
             return {t.name for t in await client.list_tools()}
 
         registered = run(body)
-        for script, lineno, tool in self._hints():
+        for script, lineno, tool, _args in self._hints():
             assert tool in registered, (
                 f"{script}:{lineno}: --suggest names unregistered tool {tool!r}"
             )

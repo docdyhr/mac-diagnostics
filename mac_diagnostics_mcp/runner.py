@@ -16,6 +16,11 @@ MAX_OUTPUT_BYTES = 500_000
 # teardown and the round trip back through the client.
 SCRIPT_TIMEOUT_SECS = 90
 MUTATION_TIMEOUT_SECS = 150
+# Seconds between SIGTERM and SIGKILL when a timed-out script is killed.
+KILL_GRACE_SECS = 2
+# Appended (as "[SCRIPT FAILED with exit code N]") when a script exits
+# non-zero; the partial report before it is kept.
+SCRIPT_FAILED_MARKER = "[SCRIPT FAILED with"
 
 # Scripts emit machine-readable lines via scripts/lib-findings.sh:
 #   FINDING:<SEVERITY>:<domain>: <free-text message> [suggest: <tool>(<args>)]
@@ -50,6 +55,7 @@ class DiagnosticResult(TypedDict):
     status: str
     timed_out: bool
     truncated: bool
+    failed: bool
     findings: list[Finding]
     report: str
     delta: NotRequired[Delta]
@@ -84,13 +90,26 @@ def _build_env() -> dict[str, str]:
 
 
 def _kill_process_tree(proc: subprocess.Popen) -> None:
-    """Kill the whole session/process group so backgrounded child jobs die too."""
+    """Kill the whole session/process group so backgrounded child jobs die too.
+
+    SIGTERM first, then SIGKILL after a short grace period: a timeout
+    wrapper that put its child in its own process group (the perl fallback
+    in lib-common.sh) can only forward a signal it is allowed to catch, and
+    the scripts' EXIT traps clean up their temp dirs on TERM.
+    """
     pid = getattr(proc, "pid", None)
     if isinstance(pid, int):
         try:
+            os.killpg(pid, signal.SIGTERM)
+            try:
+                proc.wait(timeout=KILL_GRACE_SECS)
+            except (subprocess.TimeoutExpired, AttributeError):
+                pass
             os.killpg(pid, signal.SIGKILL)
             return
-        except (ProcessLookupError, PermissionError, OSError):
+        except ProcessLookupError:
+            return
+        except (PermissionError, OSError):
             pass
     proc.kill()
 
@@ -162,17 +181,32 @@ def run_diagnostic(
             out, _ = proc.communicate(timeout=10)
         except subprocess.TimeoutExpired:
             out = ""
-        return (out or "") + f"\n[TIMED OUT after {_timeout}s — partial report above]"
+        return (
+            _cap_output(out or "")
+            + f"\n[TIMED OUT after {_timeout}s — partial report above]"
+        )
 
     if proc.returncode != 0:
-        raise RuntimeError(f"Script exited with code {proc.returncode}:\n{err.strip()}")
+        # Every script runs under `set -euo pipefail`, so one unguarded
+        # command aborts it mid-report. Keep whatever it printed (and the
+        # findings in it) instead of discarding the partial report.
+        tail = (err or "").strip()[-2000:]
+        return (
+            _cap_output(out or "").strip()
+            + f"\n{SCRIPT_FAILED_MARKER} exit code {proc.returncode}]"
+            + (f"\nstderr:\n{tail}" if tail else "")
+        )
 
+    return _cap_output(out).strip()
+
+
+def _cap_output(out: str) -> str:
+    """Bound output to MAX_OUTPUT_BYTES, marking the cut."""
     encoded = out.encode("utf-8", errors="replace")
     if len(encoded) > MAX_OUTPUT_BYTES:
         out = encoded[:MAX_OUTPUT_BYTES].decode("utf-8", errors="replace")
         out += "\n[OUTPUT TRUNCATED AT 500KB]"
-
-    return out.strip()
+    return out
 
 
 def run_diagnostic_structured(script_name: str, **kwargs) -> DiagnosticResult:
@@ -188,8 +222,9 @@ def run_diagnostic_structured(script_name: str, **kwargs) -> DiagnosticResult:
     `delta` key — see mac_diagnostics_mcp/state.py and
     docs/baselines-design.md. Complete runs are recorded so a baseline always
     exists for the next comparison; timed-out or truncated runs report status
-    `incomplete` (unless a WARN/CRIT finding was already captured) and are
-    never recorded as baselines.
+    `incomplete`, and a script that exited non-zero reports `error` with its
+    partial report (in both cases unless a WARN/CRIT finding was already
+    captured). None of these are ever recorded as baselines.
     """
     compare_last = bool(kwargs.pop("compare_last", False))
     include_report = bool(kwargs.pop("include_report", True))
@@ -200,9 +235,12 @@ def run_diagnostic_structured(script_name: str, **kwargs) -> DiagnosticResult:
     findings = extract_findings(report)
     timed_out = "[TIMED OUT after" in report
     truncated = "[OUTPUT TRUNCATED" in report
+    failed = SCRIPT_FAILED_MARKER in report
 
     status = worst_severity(findings)
-    if (timed_out or truncated) and status in ("ok", "info"):
+    if failed and status in ("ok", "info"):
+        status = "error"
+    elif (timed_out or truncated) and status in ("ok", "info"):
         status = "incomplete"
 
     result: DiagnosticResult = {
@@ -210,14 +248,21 @@ def run_diagnostic_structured(script_name: str, **kwargs) -> DiagnosticResult:
         "status": status,
         "timed_out": timed_out,
         "truncated": truncated,
+        "failed": failed,
         "findings": findings,
         "report": report if include_report else "",
     }
     params = dict(kwargs)
-    if compare_last:
+    partial = timed_out or truncated or failed
+    if compare_last and partial:
+        # Findings a partial run never reached would all diff as "resolved".
+        result["delta"] = {
+            "error": "partial run (timed out, truncated or failed) — delta skipped"
+        }
+    elif compare_last:
         delta = state.compute_delta(script_name, params, status, findings)
         if delta is not None:
             result["delta"] = delta
-    if record_state and not timed_out and not truncated:
+    if record_state and not (timed_out or truncated or failed):
         state.record_run(script_name, params, status, findings)
     return result

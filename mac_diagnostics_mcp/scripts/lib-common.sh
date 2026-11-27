@@ -30,16 +30,26 @@ run_with_timeout() {
   elif command -v gtimeout >/dev/null 2>&1; then
     gtimeout "$secs" "$@"
   else
+    # The child gets its own process group so the alarm kills grandchildren
+    # too (e.g. `log show` under `bash -c`), and a signal death returns
+    # 128+sig like timeout(1) instead of 0.
     /usr/bin/perl -e '
       my $t = shift;
-      $SIG{ALRM} = sub { kill "TERM", $pid if $pid; exit 124; };
-      $pid = fork();
+      my $pid = fork();
       die "fork: $!" unless defined $pid;
-      if ($pid == 0) { exec @ARGV; exit 127; }
+      if ($pid == 0) { setpgrp(0, 0); exec @ARGV; exit 127; }
+      $SIG{ALRM} = sub { kill "TERM", -$pid; sleep 1; kill "KILL", -$pid; exit 124; };
+      # The child left our process group, so a TERM/INT/HUP aimed at the
+      # caller (runner timeout, Ctrl-C) must be forwarded or it orphans.
+      for my $s (qw(TERM INT HUP)) {
+        $SIG{$s} = sub { kill "TERM", -$pid; sleep 1; kill "KILL", -$pid; exit 128 + 15; };
+      }
       alarm $t;
       waitpid($pid, 0);
       alarm 0;
-      exit($? >> 8);
+      my $st = $?;
+      exit(128 + ($st & 127)) if $st & 127;
+      exit($st >> 8);
     ' "$secs" "$@"
   fi
 }
@@ -59,10 +69,118 @@ cleanup_diag_dirs() {
 # system commands or temp directories.
 check_findings_fixture() {
   if [[ -n "${MAC_DIAG_FINDINGS_FIXTURE:-}" ]]; then
+    local view
+    view=$(mktemp "${TMPDIR:-/tmp}/mac-diag-view.XXXXXX")
+    findings_view "$MAC_DIAG_FINDINGS_FIXTURE" > "$view"
     section "Machine-readable findings"
-    emit_findings "$MAC_DIAG_FINDINGS_FIXTURE"
+    emit_findings "$view"
+    rm -f "$view"
     exit 0
   fi
+}
+
+# Echo a command into the report with EVERY line prefixed "$ " — multi-line
+# `bash -c '...'` scripts included — so findings_view can drop all of it.
+echo_command() {
+  printf '%s\n' "$1" | sed 's/^/$ /'
+}
+
+# The report as emit_findings sees it: the "$ <command>" echo lines that
+# run() / append_job_section() print are dropped, so a fallback string inside
+# a command (`|| echo 'No backup found'`) can never match itself.
+findings_view() {
+  grep -v '^\$ ' "$1" || true
+}
+
+# Mount point holding user data. On APFS (Catalina+) `/` is the sealed,
+# read-only system snapshot (~10% full); data lives on the Data volume, so
+# `df /` badly under-reports how full the disk is.
+boot_data_volume() {
+  if [[ -d /System/Volumes/Data ]] && df /System/Volumes/Data >/dev/null 2>&1; then
+    echo /System/Volumes/Data
+  else
+    echo /
+  fi
+}
+
+# Build LOG_TIME_ARGS for `log show` from a --since value and optional
+# --until. `--last` only accepts relative windows ("12h"); a timestamp
+# ("2026-05-21 22:00") must go through --start, else log show rejects it.
+# Usage: set_log_time_args "$SINCE" "${UNTIL:-}"
+LOG_TIME_ARGS=()
+is_relative_window() {
+  [[ "$1" =~ ^[0-9]+[smhd]$ ]]
+}
+set_log_time_args() {
+  local since="$1" until="${2:-}"
+  if is_relative_window "$since"; then
+    if [[ -n "$until" ]]; then
+      # A relative start with an absolute end: anchor the start to now.
+      LOG_TIME_ARGS=(--start "$(relative_to_timestamp "$since")" --end "$(window_start_timestamp "$until")")
+    else
+      LOG_TIME_ARGS=(--last "$since")
+    fi
+  else
+    LOG_TIME_ARGS=(--start "$(normalize_timestamp "$since")")
+    [[ -n "$until" ]] && LOG_TIME_ARGS+=(--end "$(window_start_timestamp "$until")")
+  fi
+  return 0
+}
+# "2026-05-21" / "2026-05-21 22:00" / "2026-05-21T22:00:00" ->
+# "YYYY-MM-DD HH:MM:SS", the form log show and lexical comparison against
+# pmset timestamps both accept.
+normalize_timestamp() {
+  local t="${1/T/ }"
+  if [[ "$t" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+    echo "$t 00:00:00"
+  elif [[ "$t" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}$ ]]; then
+    echo "${t}:00"
+  else
+    echo "$t"
+  fi
+}
+# A --since / --until value as "YYYY-MM-DD HH:MM:SS". A relative value
+# ("2h") means that long before now, for either bound — passing "2h" to
+# `log show --end`, or comparing it as a string, would be wrong.
+window_start_timestamp() {
+  if is_relative_window "$1"; then
+    relative_to_timestamp "$1"
+  else
+    normalize_timestamp "$1"
+  fi
+}
+# "12h" -> "YYYY-MM-DD HH:MM:SS" that many units before now (BSD date).
+relative_to_timestamp() {
+  local n="${1%?}" unit="${1: -1}" flag
+  case "$unit" in
+    s) flag="S" ;; m) flag="M" ;; h) flag="H" ;; d) flag="d" ;;
+  esac
+  date -v-"${n}${flag}" "+%Y-%m-%d %H:%M:%S"
+}
+
+# One-shot thermal snapshot. `pmset -g thermlog` is a live stream that never
+# exits on its own; `pmset -g therm` prints the current state and returns.
+# CPU_Speed_Limit only exists on Intel, so the thermal-pressure notification
+# (0 nominal .. 4 sleeping) is the signal on Apple Silicon.
+# shellcheck disable=SC2016,SC2034  # used by the sourcing scripts
+THERMAL_STATE_CMD='pmset -g therm 2>&1; lvl=$(notifyutil -g com.apple.system.thermalpressurelevel 2>/dev/null | awk "{print \$2}"); case "$lvl" in 0) n=nominal ;; 1) n=moderate ;; 2) n=heavy ;; 3) n=trapping ;; 4) n=sleeping ;; *) n=unknown ;; esac; echo "THERMAL_PRESSURE: $n"'
+
+# Processes that commonly keep a Mac awake. Prints pid/cpu/mem and the
+# executable name only (`comm`), never the full argv: command lines often
+# carry API keys and tokens, and this text goes straight to the MCP client.
+# shellcheck disable=SC2016,SC2034  # used by the sourcing scripts
+KEEP_AWAKE_PS_CMD='ps -axo pid=,%cpu=,%mem=,comm= 2>/dev/null | grep -Ei "docker|ollama|lm studio|lms|chrome|brave|firefox|zed|code|backup|rsync|tailscale|parallels|vmware|utm|zoom|teams|spotify|vlc|plex|node|python|mcp" | grep -v grep || echo "None found"'
+
+# Loaded launchd services whose label is not com.apple.* (running or not;
+# a "-" PID means loaded but idle).
+# shellcheck disable=SC2016,SC2034  # used by the sourcing scripts
+NON_APPLE_LAUNCHCTL_CMD='launchctl list 2>/dev/null | awk "NR > 1 && \$3 !~ /(^|\\.)com\\.apple\\./" | sort -k3'
+
+# Percentage used of the boot data volume: digits, or "unknown".
+boot_disk_pct() {
+  local pct
+  pct=$(df -H "$(boot_data_volume)" 2>/dev/null | awk 'NR==2 {gsub(/%/, "", $5); print $5}')
+  if [[ "$pct" =~ ^[0-9]+$ ]]; then echo "$pct"; else echo unknown; fi
 }
 
 # Resolve OUTDIR (temp dir in --stdout mode, Desktop folder for interactive CLI,
@@ -136,7 +254,7 @@ run() {
   (
     set +e
     section "$title"
-    echo "\$ $*"
+    echo_command "$*"
     echo
     local raw="$JOBS_DIR/raw-${#JOB_FILES[@]}.tmp"
     run_with_timeout "$timeout_secs" "$@" >"$raw" 2>&1
@@ -161,7 +279,7 @@ append_job_section() {
   JOB_FILES+=("$outfile")
   {
     section "$title"
-    echo "\$ $cmd_label"
+    echo_command "$cmd_label"
     echo
     tail -n 400 "$content_file"
   } > "$outfile"
@@ -187,9 +305,11 @@ collect_jobs() {
 # CLI prose), and emit final output.
 finish_report() {
   local findings_block
+  local view="$JOBS_DIR/findings-view.txt"
+  findings_view "$REPORT" > "$view"
   findings_block=$(
     section "Machine-readable findings"
-    emit_findings "$REPORT"
+    emit_findings "$view"
   )
   printf '%s\n' "$findings_block" >> "$REPORT"
 

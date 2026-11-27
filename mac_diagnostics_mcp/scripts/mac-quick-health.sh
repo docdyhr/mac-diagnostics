@@ -40,31 +40,15 @@ emit_findings() {
   disk_pct=$(grep -oE '^BOOT_DISK_PCT: [0-9]+' "$report_file" | grep -oE '[0-9]+$' | head -1 || true)
   if [[ "$disk_pct" =~ ^[0-9]+$ ]]; then
     if (( disk_pct >= 95 )); then
-      finding --suggest "investigate_disk(verbose=true)" CRIT disk "boot volume / is ${disk_pct}% full"
+      finding --suggest "investigate_disk(verbose=true)" CRIT disk "boot data volume is ${disk_pct}% full"
     elif (( disk_pct >= 85 )); then
-      finding --suggest "investigate_disk(verbose=true)" WARN disk "boot volume / is ${disk_pct}% full"
+      finding --suggest "investigate_disk(verbose=true)" WARN disk "boot data volume is ${disk_pct}% full"
     else
-      finding INFO disk "boot volume / is ${disk_pct}% full"
+      finding INFO disk "boot data volume is ${disk_pct}% full"
     fi
   fi
 
-  local mem_free_pct
-  mem_free_pct=$(grep -oE 'free percentage:[[:space:]]+[0-9]+%' "$report_file" | grep -oE '[0-9]+' | head -1 || true)
-  if [[ "$mem_free_pct" =~ ^[0-9]+$ ]]; then
-    if (( mem_free_pct < 10 )); then
-      finding --suggest "investigate_cpu_memory(since=1h)" CRIT memory "system-wide memory free is ${mem_free_pct}% — severe memory pressure"
-    elif (( mem_free_pct < 30 )); then
-      finding --suggest "investigate_cpu_memory(since=1h)" WARN memory "system-wide memory free is ${mem_free_pct}%"
-    else
-      finding INFO memory "system-wide memory free is ${mem_free_pct}%"
-    fi
-  fi
-
-  local swap_used
-  swap_used=$(grep -oE 'used = [0-9]+([.,][0-9]+)?M' "$report_file" | head -1 | grep -oE '[0-9]+' | head -1 || true)
-  if [[ "$swap_used" =~ ^[0-9]+$ ]] && (( swap_used > 1024 )); then
-    finding --suggest "investigate_cpu_memory(since=1h)" WARN memory "swap in use: ${swap_used} MB"
-  fi
+  emit_memory_findings "$report_file" "investigate_cpu_memory(since=\"1h\")"
 
   if grep -q '^NETWORK_PING: UNREACHABLE' "$report_file"; then
     finding --suggest "investigate_network" CRIT network "no outbound connectivity (ping 1.1.1.1 failed)"
@@ -80,11 +64,7 @@ emit_findings() {
     finding --suggest "investigate_sleep" WARN sleep "a process is actively preventing system sleep (see pmset assertions)"
   fi
 
-  local cpu_limit
-  cpu_limit=$(grep -oE 'CPU_Speed_Limit[[:space:]]*=[[:space:]]*[0-9]+' "$report_file" | grep -oE '[0-9]+$' | head -1 || true)
-  if [[ "$cpu_limit" =~ ^[0-9]+$ ]] && (( cpu_limit < 100 )); then
-    finding --suggest "investigate_cpu_memory(since=1h)" WARN thermal "CPU speed limited to ${cpu_limit}% — thermal throttling in effect"
-  fi
+  emit_thermal_findings "$report_file" "investigate_cpu_memory(since=\"1h\")"
 }
 
 print_interpretation() {
@@ -125,9 +105,10 @@ run --timeout 15 "Memory pressure" memory_pressure
 
 run --timeout 15 "Swap usage" sysctl vm.swapusage
 
-# shellcheck disable=SC2016
+BOOT_VOL=$(boot_data_volume)
+BOOT_PCT=$(boot_disk_pct)
 run --timeout 15 "Disk free space" \
-  bash -c 'df -H /; pct=$(df -H / | awk "NR==2 {gsub(/%/, \"\", \$5); print \$5}"); echo "BOOT_DISK_PCT: ${pct:-unknown}"'
+  bash -c "df -H '$BOOT_VOL'; echo 'BOOT_DISK_PCT: $BOOT_PCT'"
 
 run --timeout 15 "Sleep blockers (pmset assertions)" pmset -g assertions
 
@@ -141,17 +122,16 @@ run --timeout 15 "Network connectivity (ping 1.1.1.1)" \
 # shellcheck disable=SC2016
 run --timeout 15 "Recent crash reports (count, last 24h files)" \
   bash -c '
-    u=$(find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 1 -type f \( -name "*.ips" -o -name "*.crash" \) ! -name "JetsamEvent-*" -mtime -1 2>/dev/null | wc -l | tr -d " ")
-    s=$(find /Library/Logs/DiagnosticReports -maxdepth 1 -type f \( -name "*.panic" -o -name "*.crash" -o -name "Kernel-*.ips" \) -mtime -1 2>/dev/null | wc -l | tr -d " ")
+    u=$(find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 1 -type f \( -name "*.ips" -o -name "*.crash" \) ! -name "JetsamEvent-*" ! -name "ExcUserFault_*" -mtime -1 2>/dev/null | wc -l | tr -d " ")
+    s=$(find /Library/Logs/DiagnosticReports -maxdepth 1 -type f \( -name "*.panic" -o -name "*.crash" -o -name "Kernel-*.ips" -o -name "panic-*.ips" \) -mtime -1 2>/dev/null | wc -l | tr -d " ")
     total=$(( ${u:-0} + ${s:-0} ))
     echo "RECENT_CRASH_REPORTS_24H: $total"
   '
 
-# shellcheck disable=SC2016
 run --timeout 15 "Non-Apple launch services (count)" \
-  bash -c 'count=$(launchctl list 2>/dev/null | grep -vc -E "com\.apple|^PID|^-" || echo 0); echo "$count third-party launch services loaded"'
+  bash -c "count=\$( { $NON_APPLE_LAUNCHCTL_CMD; } | wc -l | tr -d ' '); echo \"\$count third-party launch services loaded (running or not)\""
 
-run --timeout 15 "Thermal state" pmset -g thermlog
+run --timeout 15 "Thermal state" bash -c "$THERMAL_STATE_CMD"
 
 collect_jobs
 finish_report
