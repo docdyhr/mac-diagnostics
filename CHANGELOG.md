@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### CI
+
+- **Dependabot auto-merge.** New `.github/workflows/dependabot-auto-merge.yml`, a thin caller of `docdyhr/.github/.github/workflows/dependabot-auto-merge.yml` at `v1.1.0` (pinned by commit SHA) on `pull_request`. Patch updates and minor updates of development dependencies get auto-merge once the required checks on `main` pass; majors get the `needs-human` label; anything else, and any `ruff` update, waits for review. It never approves, and it enables nothing while `main` has no required status check. Needs "Allow auto-merge" and a required check on `main`. The weekly `claude-dependabot-merge.yml` caller stays; it now mostly finds nothing to do.
+
 Fixes from a full-project review. Most of these produced confidently wrong
 findings rather than errors, so several WARNs appear or disappear after
 upgrading — the new values are the correct ones.
