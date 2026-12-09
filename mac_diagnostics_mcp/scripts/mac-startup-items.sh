@@ -50,11 +50,11 @@ emit_findings() {
   fi
 
   local third_party user_agents sys_daemons
-  third_party=$(grep -oE '^THIRD_PARTY_LOADED: [0-9]+' "$report_file" | grep -oE '[0-9]+$' | head -1 || true)
+  third_party=$(get_metric_int THIRD_PARTY_LOADED "$report_file")
   [[ "$third_party" =~ ^[0-9]+$ ]] && finding INFO startup "${third_party} non-Apple launch services currently loaded"
 
-  user_agents=$(grep -oE '^USER_AGENTS_COUNT: [0-9]+' "$report_file" | grep -oE '[0-9]+$' | head -1 || true)
-  sys_daemons=$(grep -oE '^SYS_DAEMONS_COUNT: [0-9]+' "$report_file" | grep -oE '[0-9]+$' | head -1 || true)
+  user_agents=$(get_metric_int USER_AGENTS_COUNT "$report_file")
+  sys_daemons=$(get_metric_int SYS_DAEMONS_COUNT "$report_file")
   if [[ "$user_agents" =~ ^[0-9]+$ && "$sys_daemons" =~ ^[0-9]+$ ]]; then
     finding INFO startup "${user_agents} user LaunchAgents, ${sys_daemons} system LaunchDaemons installed"
     if (( sys_daemons > 10 )); then

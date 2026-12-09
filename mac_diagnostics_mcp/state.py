@@ -12,9 +12,15 @@ import os
 import re
 import tempfile
 from collections import defaultdict
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import NotRequired
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    fcntl = None  # type: ignore[assignment]
 
 from typing_extensions import TypedDict
 
@@ -24,6 +30,7 @@ PRUNE_TO = 50
 
 _MAC_RE = re.compile(r"(?:[0-9a-fA-F]{1,2}:){5}[0-9a-fA-F]{1,2}")
 _DIGITS_RE = re.compile(r"\d+")
+_SAFE_SCRIPT_RE = re.compile(r"\A[a-z0-9][a-z0-9._-]*\Z")
 
 
 class Finding(TypedDict):
@@ -48,6 +55,27 @@ class Delta(TypedDict, total=False):
     changed: list[ChangedFinding]
     status_change: str
     error: str
+
+
+class HistoryRun(TypedDict):
+    ts: str
+    params: dict
+    status: str
+    findings: list[Finding]
+
+
+class ScriptHistorySummary(TypedDict):
+    script: str
+    run_count: int
+    latest_ts: str | None
+    latest_status: str | None
+
+
+class HistoryResult(TypedDict):
+    script: str | None
+    runs: list[HistoryRun]
+    available: list[ScriptHistorySummary]
+    note: str
 
 
 def state_dir() -> Path:
@@ -83,6 +111,25 @@ def _exact_tuple(finding: dict) -> tuple[str, str, str]:
     return (finding["severity"], finding["domain"], finding["detail"])
 
 
+@contextmanager
+def _state_lock(path: Path):
+    """Advisory lock serializing append + prune across threads and processes."""
+    if fcntl is None:
+        yield
+        return
+    lock_path = path.parent / f".{path.name}.lock"
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
 def record_run(
     script_name: str, params: dict, status: str, findings: list[Finding]
 ) -> None:
@@ -100,18 +147,19 @@ def record_run(
             "findings": findings,
         }
         path = _state_file(script_name)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-        try:
-            os.fchmod(fd, 0o600)
-            with os.fdopen(fd, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps(record) + "\n")
-        except Exception:
+        with _state_lock(path):
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
             try:
-                os.close(fd)
-            except OSError:
-                pass
-            raise
-        _prune(path)
+                os.fchmod(fd, 0o600)
+                with os.fdopen(fd, "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(record) + "\n")
+            except Exception:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                raise
+            _prune(path)
     except OSError:
         pass
 
@@ -162,6 +210,98 @@ def load_runs(script_name: str) -> list[dict]:
     except OSError:
         return []
     return _parse_lines(lines)
+
+
+def list_recorded_scripts() -> list[ScriptHistorySummary]:
+    """List every script with recorded baseline history."""
+    summaries: list[ScriptHistorySummary] = []
+    try:
+        d = state_dir()
+        if not d.is_dir():
+            return []
+        files = sorted(d.glob("*.jsonl"))
+    except OSError:
+        return []
+
+    for f in files:
+        script_name = f"{f.stem}.sh"
+        try:
+            runs = _parse_lines(f.read_text(encoding="utf-8").splitlines())
+        except OSError:
+            continue
+        if not runs:
+            continue
+        latest = runs[-1]
+        summaries.append(
+            {
+                "script": script_name,
+                "run_count": len(runs),
+                "latest_ts": latest.get("ts"),
+                "latest_status": latest.get("status"),
+            }
+        )
+    return summaries
+
+
+def get_history(
+    script: str | None = None,
+    limit: int = 10,
+    tool_to_script: dict[str, str] | None = None,
+) -> HistoryResult:
+    """Return stored run history for a script/tool, or list recorded baselines."""
+    clamped = max(1, min(int(limit), 50))
+    available = list_recorded_scripts()
+
+    if not script or not script.strip():
+        note = (
+            f"{len(available)} script(s) have recorded baseline history. "
+            "Pass `script` (tool name or script name) to inspect runs."
+            if available
+            else (
+                "No baseline history recorded yet. "
+                "Run any read-only diagnostic tool first."
+            )
+        )
+        return {
+            "script": None,
+            "runs": [],
+            "available": available,
+            "note": note,
+        }
+
+    key = script.strip()
+    if tool_to_script and key in tool_to_script:
+        resolved = tool_to_script[key]
+    else:
+        if not _SAFE_SCRIPT_RE.match(key) or ".." in key:
+            raise ValueError(
+                f"Invalid script/tool name {script!r}; pass a registered tool name "
+                "(e.g. 'quick_health_check') or script name "
+                "(e.g. 'mac-quick-health.sh')."
+            )
+        resolved = key if key.endswith(".sh") else f"{key}.sh"
+
+    raw_runs = load_runs(resolved)[-clamped:]
+    runs: list[HistoryRun] = [
+        {
+            "ts": str(r.get("ts", "")),
+            "params": r.get("params") if isinstance(r.get("params"), dict) else {},
+            "status": str(r.get("status", "unknown")),
+            "findings": list(r.get("findings", [])),
+        }
+        for r in raw_runs
+    ]
+    note = (
+        f"Showing {len(runs)} most recent run(s) for {resolved} (oldest to newest)."
+        if runs
+        else f"No recorded runs found for {resolved}."
+    )
+    return {
+        "script": resolved,
+        "runs": runs,
+        "available": available,
+        "note": note,
+    }
 
 
 def compute_delta(

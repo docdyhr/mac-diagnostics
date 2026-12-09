@@ -1,7 +1,7 @@
 # Product Requirements Document — mac-diagnostics
 
-Status: living document · Last updated: 2026-11-26
-Current shipped version: 0.7.0 (2026-11-27)
+Status: living document · Last updated: 2026-12-09
+Current shipped version: 0.8.0 (2026-12-09)
 
 ---
 
@@ -218,13 +218,18 @@ full security audit.
 - **0.6.0** — Backlog item 16: network security checks. Also fixes a
   pre-existing smoke-test header whitelist that left CI red since 0.4.0,
   and the packet-loss findings that could never fire.
-- **Unreleased** — full-project review fixes: findings that never fired or
-  fired on every run (APFS data-volume usage, command-text self-matches,
-  stealth mode, screen lock, backup state, crash/hang/panic classification,
-  wake counting), argv and MCP-config secret leaks, streaming
+- **0.8.0** — full-project review fixes and hardening: findings that never
+  fired or fired on every run (APFS data-volume usage, command-text
+  self-matches, stealth mode, screen lock, backup state, crash/hang/panic
+  classification and mtime sorting, wake counting, IPv6 DHCP DNS matching,
+  `npm outdated --json` error handling, timed-out storage directories),
+  argv/MCP-config secret leaks and centralized finding sanitization,
+  `com.apple.*` masquerade inspection in `lib-assess.sh`, streaming
   `pmset -g thermlog` replaced by a one-shot thermal snapshot (which also
-  closes open question 4), partial reports kept on script failure, and CI
-  hardening (Python matrix, SHA-pinned actions, pinned ruff).
+  closes open question 4), structured runner failure flags and `state.py`
+  concurrency locking, `diagnostic_history` multi-run trend tool,
+  equal-citizen multi-client MCP auditing, and CI hardening (Python matrix,
+  SHA-pinned actions, pinned ruff, macOS shellcheck).
 - Backlog items are promoted only after the previous release ships and the
   changelog is reviewed against §3's gap list.
 

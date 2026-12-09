@@ -22,3 +22,9 @@ repos:
         types: [shell]
         entry: bash -n
         pass_filenames: true
+      - id: shellcheck
+        name: shellcheck (bash lint)
+        language: system
+        types: [shell]
+        entry: shellcheck --shell=bash -x
+        pass_filenames: true

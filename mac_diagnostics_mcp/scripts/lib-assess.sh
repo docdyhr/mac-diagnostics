@@ -135,7 +135,6 @@ _assess_single_plist() {
   local name label prog arg0 base
 
   name=$(basename "$plist")
-  case "$name" in com.apple.*) return 0 ;; esac
   label="${scope}:${name}"
 
   prog=$(/usr/libexec/PlistBuddy -c "Print :Program" "$plist" 2>/dev/null || true)
@@ -225,8 +224,13 @@ assess_persistence_items() {
   shopt -s nullglob
   local cache_file
   cache_file=$(mktemp "${TMPDIR:-/tmp}/mac-assess-cache.XXXXXX")
+  _ASSESS_CACHE_FILE="$cache_file"
   # Allow overriding directories in unit tests via MAC_DIAG_LAUNCH_DIRS
   # ("user:/path1;agent:/path2;daemon:/path3").
+  # Note: /System/Library/Launch* is intentionally not scanned; any com.apple.*
+  # plist placed in user/admin launch directories IS inspected rather than
+  # skipped so masquerading plists cannot bypass verification (legitimate
+  # Apple-signed binaries still classify as SIGNED).
   local spec="${MAC_DIAG_LAUNCH_DIRS:-user:$HOME/Library/LaunchAgents;agent:/Library/LaunchAgents;daemon:/Library/LaunchDaemons}"
 
   local count=0 entry scope dir plist
@@ -238,7 +242,6 @@ assess_persistence_items() {
     dir="${entry#*:}"
     [[ -d "$dir" ]] || continue
     for plist in "$dir"/*.plist; do
-      case "$(basename "$plist")" in com.apple.*) continue ;; esac
       count=$((count + 1))
       if (( count > 100 )); then
         echo "ITEM_STATUS|(truncated)||CAPPED-AT-100"
@@ -253,5 +256,7 @@ assess_persistence_items() {
 }
 
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+  _ASSESS_CACHE_FILE=""
+  trap 'rm -f "${_ASSESS_CACHE_FILE:-}"' EXIT
   assess_persistence_items
 fi

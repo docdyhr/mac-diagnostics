@@ -67,7 +67,7 @@ emit_findings() {
   fi
 
   local wakes
-  wakes=$(grep -oE '^WAKE_EVENTS_IN_WINDOW: [0-9]+' "$report_file" | grep -oE '[0-9]+$' | head -1 || true)
+  wakes=$(get_metric_int WAKE_EVENTS_IN_WINDOW "$report_file")
   if [[ "$wakes" =~ ^[0-9]+$ ]] && (( wakes > 0 )); then
     finding INFO sleep "${wakes} wake / darkwake event(s) in the requested window"
   fi

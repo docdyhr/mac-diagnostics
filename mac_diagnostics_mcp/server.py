@@ -8,6 +8,7 @@ from mac_diagnostics_mcp.runner import (
     DiagnosticResult,
     run_diagnostic_structured,
 )
+from mac_diagnostics_mcp.state import HistoryResult, get_history
 from mac_diagnostics_mcp.triage import TriageResult, triage_plan
 
 mcp = FastMCP(
@@ -39,17 +40,55 @@ READ_ONLY = {
 # endpoints, Apple's software-update catalog).
 READ_ONLY_OPEN_WORLD = {**READ_ONLY, "openWorldHint": True}
 
-# update_node_packages(apply=True) runs brew/npm/pip upgrades. Annotated so
-# clients gate it behind user confirmation, and gated at runtime behind
-# MAC_DIAG_ALLOW_MUTATIONS=1 as a second line of defense.
+# update_node_packages(apply=True) runs brew/npm/pip upgrades (and contacts
+# public registries). Annotated so clients gate it behind user confirmation,
+# and gated at runtime behind MAC_DIAG_ALLOW_MUTATIONS=1 as a second line of
+# defense.
 MUTATING = {
     "readOnlyHint": False,
     "destructiveHint": True,
     "idempotentHint": True,
-    "openWorldHint": False,
+    "openWorldHint": True,
 }
 
 ALLOW_MUTATIONS_ENV = "MAC_DIAG_ALLOW_MUTATIONS"
+
+_TOOL_TO_SCRIPT: dict[str, str] = {
+    "quick_health_check": "mac-quick-health.sh",
+    "investigate_sleep": "mac-sleep-investigate.sh",
+    "investigate_cpu_memory": "mac-cpu-memory.sh",
+    "investigate_disk": "mac-disk-health.sh",
+    "investigate_network": "mac-network.sh",
+    "check_network_addons": "mac-network-addons.sh",
+    "investigate_crashes": "mac-crashes.sh",
+    "investigate_battery": "mac-battery.sh",
+    "investigate_startup_items": "mac-startup-items.sh",
+    "security_audit": "mac-security.sh",
+    "backup_audit": "mac-backup.sh",
+    "storage_breakdown": "mac-storage.sh",
+    "wifi_quality": "mac-wifi.sh",
+    "check_software_updates": "mac-software-update.sh",
+    "list_mcp_servers": "mac-mcp-servers.sh",
+    "inspect_node_packages": "mac-node-packages.sh",
+}
+
+
+@mcp.tool(annotations=READ_ONLY)
+def diagnostic_history(script: str | None = None, limit: int = 10) -> HistoryResult:
+    """Inspect stored diagnostic baseline history for multi-run trend analysis.
+
+    Reads the local JSONL state files written by previous tool runs (never runs
+    system commands). Call with no arguments to list which diagnostics have
+    recorded baselines; pass a tool name (e.g. "quick_health_check") or script
+    name (e.g. "mac-disk-health.sh") to inspect the last `limit` runs in
+    chronological order (oldest to newest).
+
+    Args:
+        script: Optional tool name or script name to inspect; omit to list all
+            recorded baselines
+        limit: Maximum number of recent runs to return (1-50, default 10)
+    """
+    return get_history(script=script, limit=limit, tool_to_script=_TOOL_TO_SCRIPT)
 
 
 @mcp.tool(annotations=READ_ONLY)
@@ -455,7 +494,7 @@ def list_mcp_servers(
     )
 
 
-@mcp.tool(annotations=READ_ONLY)
+@mcp.tool(annotations=READ_ONLY_OPEN_WORLD)
 def inspect_node_packages(
     compare_last: bool = False, include_report: bool = True
 ) -> DiagnosticResult:

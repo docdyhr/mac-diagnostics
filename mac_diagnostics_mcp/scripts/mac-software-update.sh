@@ -44,14 +44,14 @@ emit_findings() {
   local report_file="$1"
 
   local pending sec line xage lage
-  pending=$(grep -oE '^PENDING_COUNT: [0-9]+' "$report_file" | grep -oE '[0-9]+' | head -1 || true)
+  pending=$(get_metric_int PENDING_COUNT "$report_file")
   if grep -q '^PENDING_COUNT: unknown' "$report_file"; then
     finding WARN updates "software update check failed (offline or Apple's catalog unreachable) — pending updates unknown"
   elif [[ "$pending" =~ ^[0-9]+$ ]]; then
     if (( pending == 0 )); then
       finding INFO updates "macOS is up to date — no pending updates"
     else
-      sec=$(grep -cE '^PENDING: .*(Security|Safari)' "$report_file" 2>/dev/null || true)
+      sec=$(grep -ciE '^PENDING: .*(Security|Safari)' "$report_file" 2>/dev/null || true)
       if [[ "$sec" =~ ^[0-9]+$ ]] && (( sec > 0 )); then
         finding CRIT updates "${pending} pending update(s), ${sec} security-related — install soon"
       else
@@ -70,7 +70,7 @@ emit_findings() {
     finding WARN security "automatic installation of critical security updates (XProtect etc.) is disabled"
   fi
 
-  xage=$(grep -oE '^XPROTECT_AGE_DAYS: [0-9]+' "$report_file" | grep -oE '[0-9]+' | head -1 || true)
+  xage=$(get_metric_int XPROTECT_AGE_DAYS "$report_file")
   if [[ "$xage" =~ ^[0-9]+$ ]]; then
     if (( xage > 14 )); then
       finding WARN security "XProtect definitions are ${xage} days old"
@@ -79,7 +79,7 @@ emit_findings() {
     fi
   fi
 
-  lage=$(grep -oE '^LAST_CHECK_AGE_DAYS: [0-9]+' "$report_file" | grep -oE '[0-9]+' | head -1 || true)
+  lage=$(get_metric_int LAST_CHECK_AGE_DAYS "$report_file")
   if [[ "$lage" =~ ^[0-9]+$ ]] && (( lage > 7 )); then
     finding WARN updates "last successful update check was ${lage} days ago"
   fi
@@ -110,7 +110,10 @@ init_report "mac-software-update" "macOS Software Update Status Report"
 run --timeout 60 "Pending updates (softwareupdate -l)" \
   bash -c '
     out=$(softwareupdate -l 2>&1 || true)
-    labels=$(echo "$out" | grep -oE "Label: [^,]+" | sed "s/Label: //" || true)
+    labels=$(printf "%s\n" "$out" | sed -nE "s/^[[:space:]]*\* Label: //p" || true)
+    if [[ -z "$labels" ]]; then
+      labels=$(printf "%s\n" "$out" | grep -oE "Label: [^,]+" | sed "s/Label: //" || true)
+    fi
     if echo "$out" | grep -q "No new software available"; then
       echo "PENDING_COUNT: 0"
     elif [[ -n "$labels" ]]; then

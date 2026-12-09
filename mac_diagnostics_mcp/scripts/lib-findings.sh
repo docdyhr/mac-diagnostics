@@ -43,11 +43,29 @@ finding() {
   fi
   local severity="$1" domain="$2"
   shift 2
+  # Flatten control chars/newlines and neutralize any literal "[suggest:" in the
+  # message body so untrusted fields from any script can never break the
+  # single-line contract or smuggle an escalation hint.
+  local msg="$*"
+  msg=$(printf '%s' "$msg" | LC_ALL=C tr '\r\n\t' '   ')
+  msg="${msg//\[suggest:/(suggest:}"
   if [[ -n "$suggest" ]]; then
-    echo "FINDING:${severity}:${domain}: $* [suggest: ${suggest}]"
+    echo "FINDING:${severity}:${domain}: ${msg} [suggest: ${suggest}]"
   else
-    echo "FINDING:${severity}:${domain}: $*"
+    echo "FINDING:${severity}:${domain}: ${msg}"
   fi
+}
+
+# Extract the first integer (optionally signed) from a normalized `^KEY: N` line.
+get_metric_int() {
+  local key="$1" report_file="$2"
+  grep -oE "^${key}: -?[0-9]+" "$report_file" | awk '{print $2}' | head -1 || true
+}
+
+# Extract the first value from a normalized `^KEY: value` line.
+get_metric_val() {
+  local key="$1" report_file="$2"
+  grep -oE "^${key}: .+" "$report_file" | head -1 | cut -d' ' -f2- || true
 }
 
 # Shared findings for checks that several scripts run. Each takes the report
@@ -90,7 +108,7 @@ emit_thermal_findings() {
   if [[ "$cpu_limit" =~ ^[0-9]+$ ]] && (( cpu_limit < 100 )); then
     _finding_maybe_suggest "$suggest" WARN thermal "CPU speed limited to ${cpu_limit}% — thermal throttling in effect"
   fi
-  pressure=$(grep -oE '^THERMAL_PRESSURE: [a-z]+' "$report_file" | awk '{print $2}' | head -1 || true)
+  pressure=$(get_metric_val THERMAL_PRESSURE "$report_file")
   case "$pressure" in
     heavy|trapping|sleeping)
       _finding_maybe_suggest "$suggest" WARN thermal "thermal pressure is ${pressure} — the system is throttling performance" ;;

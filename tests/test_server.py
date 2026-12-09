@@ -22,6 +22,7 @@ READ_ONLY_TOOLS = {
     "inspect_node_packages",
     "security_audit",
     "triage",
+    "diagnostic_history",
     "backup_audit",
     "storage_breakdown",
     "wifi_quality",
@@ -67,6 +68,27 @@ def test_mutating_tool_annotated():
     assert ann is not None
     assert ann.readOnlyHint is False
     assert ann.destructiveHint is True
+    assert ann.openWorldHint is True
+
+
+def test_open_world_annotations():
+    async def body(client):
+        return {t.name: t for t in await client.list_tools()}
+
+    tools = run(body)
+    expected_open_world = {
+        "quick_health_check",
+        "investigate_network",
+        "check_software_updates",
+        "inspect_node_packages",
+        "update_node_packages",
+    }
+    for name, tool in tools.items():
+        ann = tool.annotations
+        assert ann is not None, f"{name}: missing annotations"
+        assert ann.openWorldHint is (name in expected_open_world), (
+            f"{name}: expected openWorldHint={name in expected_open_world}"
+        )
 
 
 def test_apply_refused_without_mutation_env(monkeypatch):
@@ -108,12 +130,83 @@ def test_all_read_only_tools_accept_compare_last_and_include_report():
         return {t.name: t for t in await client.list_tools()}
 
     tools = run(body)
-    # triage runs no diagnostic, so it has no findings or prose report
-    for name in READ_ONLY_TOOLS - {"triage"}:
+    # triage and diagnostic_history run no diagnostic script
+    for name in READ_ONLY_TOOLS - {"triage", "diagnostic_history"}:
         props = tools[name].inputSchema.get("properties", {})
         assert "compare_last" in props, f"{name}: missing compare_last parameter"
         assert "include_report" in props, f"{name}: missing include_report parameter"
         assert tools[name].outputSchema is not None, f"{name}: missing outputSchema"
+
+
+class TestDiagnosticHistory:
+    def test_registered_read_only_and_has_output_schema(self):
+        async def body(client):
+            return {t.name: t for t in await client.list_tools()}
+
+        tools = run(body)
+        assert "diagnostic_history" in tools
+        assert tools["diagnostic_history"].annotations.readOnlyHint is True
+        assert tools["diagnostic_history"].outputSchema is not None
+
+    def test_lists_and_queries_recorded_baselines(self, tmp_path, monkeypatch):
+        from mac_diagnostics_mcp import state
+
+        monkeypatch.setenv("MAC_DIAG_STATE_DIR", str(tmp_path))
+
+        empty = run(lambda c: c.call_tool("diagnostic_history", {})).structured_content
+        assert empty["available"] == []
+        assert empty["runs"] == []
+
+        state.record_run(
+            "mac-quick-health.sh",
+            {},
+            "info",
+            [
+                {
+                    "severity": "INFO",
+                    "domain": "disk",
+                    "detail": "boot data volume is 40% full",
+                }
+            ],
+        )
+        state.record_run(
+            "mac-quick-health.sh",
+            {},
+            "warn",
+            [
+                {
+                    "severity": "WARN",
+                    "domain": "disk",
+                    "detail": "boot data volume is 88% full",
+                }
+            ],
+        )
+
+        listing = run(
+            lambda c: c.call_tool("diagnostic_history", {})
+        ).structured_content
+        assert len(listing["available"]) == 1
+        assert listing["available"][0]["script"] == "mac-quick-health.sh"
+        assert listing["available"][0]["run_count"] == 2
+        assert listing["available"][0]["latest_status"] == "warn"
+
+        by_tool = run(
+            lambda c: c.call_tool(
+                "diagnostic_history", {"script": "quick_health_check", "limit": 1}
+            )
+        ).structured_content
+        assert by_tool["script"] == "mac-quick-health.sh"
+        assert len(by_tool["runs"]) == 1
+        assert by_tool["runs"][0]["status"] == "warn"
+
+    def test_rejects_path_traversal(self, tmp_path, monkeypatch):
+        import pytest
+
+        monkeypatch.setenv("MAC_DIAG_STATE_DIR", str(tmp_path))
+        with pytest.raises(Exception, match="Invalid script/tool name"):
+            run(
+                lambda c: c.call_tool("diagnostic_history", {"script": "../etc/passwd"})
+            )
 
 
 class TestTriage:

@@ -46,7 +46,7 @@ emit_findings() {
   fi
 
   local disk_pct
-  disk_pct=$(grep -oE '^BOOT_DISK_PCT: [0-9]+' "$report_file" | grep -oE '[0-9]+$' | head -1 || true)
+  disk_pct=$(get_metric_int BOOT_DISK_PCT "$report_file")
   if [[ "$disk_pct" =~ ^[0-9]+$ ]]; then
     if (( disk_pct >= 95 )); then
       finding --suggest "storage_breakdown" CRIT disk "boot data volume is ${disk_pct}% full"
@@ -58,7 +58,7 @@ emit_findings() {
   fi
 
   local snapshots
-  snapshots=$(grep -oE '^LOCAL_TM_SNAPSHOTS: [0-9]+' "$report_file" | grep -oE '[0-9]+$' | head -1 || true)
+  snapshots=$(get_metric_int LOCAL_TM_SNAPSHOTS "$report_file")
   if [[ "$snapshots" =~ ^[0-9]+$ ]] && (( snapshots > 0 )); then
     finding INFO disk "${snapshots} local Time Machine snapshot(s) present (auto-managed)"
   fi

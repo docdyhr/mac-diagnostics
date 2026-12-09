@@ -49,6 +49,7 @@ done
 BREW_PREFIX="$(detect_brew_prefix)"
 UPDATE_ERRORS=0
 BUDGET_SKIPPED=0
+APPLIED_STEPS=""
 
 # Mutations need an explicit opt-in here too, not only in the MCP server:
 # the script is runnable on its own, and a second guard costs nothing.
@@ -90,15 +91,28 @@ emit_findings() {
   local errs outdated
   errs=$(grep -oE '^UPDATE_ERRORS: [0-9]+' "$report_file" | grep -oE '[0-9]+' | head -1 || true)
 
-  local skipped
+  local skipped applied
   skipped=$(grep -oE '^BUDGET_SKIPPED: [0-9]+' "$report_file" | grep -oE '[0-9]+' | head -1 || true)
   if [[ "$skipped" =~ ^[0-9]+$ ]] && (( skipped > 0 )); then
     finding WARN packages "${skipped} step(s) skipped — the run's time budget ran out; re-run to finish"
   fi
 
+  if grep -q '^PYTHON_MISSING: 1' "$report_file"; then
+    finding WARN packages "python3 is not available (or is the Command Line Tools stub) — Python MCP venv audit skipped"
+  fi
+
+  if grep -q '^NPM_OUTDATED_COUNT: unknown' "$report_file"; then
+    finding WARN packages "npm outdated check failed (offline or registry unreachable) — outdated package count unknown"
+  fi
+
   if grep -q '^MODE: APPLY' "$report_file"; then
+    applied=$(grep -oE '^APPLIED_STEPS: .+' "$report_file" | head -1 | cut -d' ' -f2- || true)
     if [[ "$errs" =~ ^[0-9]+$ ]] && (( errs > 0 )); then
       finding WARN packages "${errs} package update command(s) reported errors or timed out — check report output"
+    elif [[ "$applied" == "none" ]]; then
+      finding INFO packages "apply mode completed, but no update commands were eligible or within budget"
+    elif [[ -n "$applied" ]]; then
+      finding INFO packages "updates were applied (${applied})"
     else
       finding INFO packages "updates were applied (brew upgrade bun, npm update -g)"
     fi
@@ -156,17 +170,7 @@ init_report "mac-node-update" "macOS Node.js / Bun Update Report" "$MODE_LINE"
     echo "Install: brew install node"
     echo "NPM_OUTDATED_COUNT: 0"
   else
-    echo "exit code 1 from npm outdated means updates are available (normal npm behaviour)"
-    echo
-    # npm outdated exits 1 when updates exist — capture without failing
-    out=$(run_with_timeout 30 "$BREW_PREFIX/bin/npm" outdated -g --prefix "$BREW_PREFIX" 2>&1 || true)
-    if [[ -n "$out" ]]; then
-      echo "$out"
-      count=$(echo "$out" | grep -vE '^(Package[[:space:]]|npm WARN|npm notice|$)' | grep -c . || true)
-    else
-      count=0
-    fi
-    echo "NPM_OUTDATED_COUNT: $count"
+    check_npm_outdated "$BREW_PREFIX/bin/npm" "$BREW_PREFIX" 30
   fi
 
   section "Bun global tools snapshot (~/.bun/bin)"
@@ -199,6 +203,7 @@ if [[ "$APPLY" -eq 1 ]]; then
       echo "SKIPPED: brew upgrade bun (time budget exhausted)"
       BUDGET_SKIPPED=$((BUDGET_SKIPPED + 1))
     elif command -v brew >/dev/null 2>&1 && run_with_timeout 10 brew list bun &>/dev/null; then
+      APPLIED_STEPS="${APPLIED_STEPS:+${APPLIED_STEPS}, }brew upgrade bun"
       if ! run_with_timeout "$t" brew upgrade bun 2>&1; then
         echo "brew upgrade bun: failed or timed out"
         UPDATE_ERRORS=$((UPDATE_ERRORS + 1))
@@ -218,9 +223,12 @@ if [[ "$APPLY" -eq 1 ]]; then
       if (( t == 0 )); then
         echo "SKIPPED: npm update -g (time budget exhausted)"
         BUDGET_SKIPPED=$((BUDGET_SKIPPED + 1))
-      elif ! run_with_timeout "$t" "$BREW_PREFIX/bin/npm" update -g --prefix "$BREW_PREFIX" 2>&1; then
-        echo "npm update -g reported errors or timed out"
-        UPDATE_ERRORS=$((UPDATE_ERRORS + 1))
+      else
+        APPLIED_STEPS="${APPLIED_STEPS:+${APPLIED_STEPS}, }npm update -g"
+        if ! run_with_timeout "$t" "$BREW_PREFIX/bin/npm" update -g --prefix "$BREW_PREFIX" 2>&1; then
+          echo "npm update -g reported errors or timed out"
+          UPDATE_ERRORS=$((UPDATE_ERRORS + 1))
+        fi
       fi
     fi
   } >> "$REPORT"
@@ -237,15 +245,19 @@ if [[ "$APPLY" -eq 1 ]]; then
     if [[ -z "$BEFORE_NPM" ]]; then
       echo "Homebrew npm not available — no diff to show."
     else
-      diff <(echo "$BEFORE_NPM") <(echo "$AFTER_NPM") || true
-      if diff <(echo "$BEFORE_NPM") <(echo "$AFTER_NPM") &>/dev/null; then
+      npm_diff=$(diff <(echo "$BEFORE_NPM") <(echo "$AFTER_NPM") || true)
+      if [[ -n "$npm_diff" ]]; then
+        printf '%s\n' "$npm_diff"
+      else
         echo "  (no changes)"
       fi
     fi
 
     section "Changes: Bun global tools (before vs after)"
-    diff <(echo "$BEFORE_BUN") <(echo "$AFTER_BUN") || true
-    if diff <(echo "$BEFORE_BUN") <(echo "$AFTER_BUN") &>/dev/null; then
+    bun_diff=$(diff <(echo "$BEFORE_BUN") <(echo "$AFTER_BUN") || true)
+    if [[ -n "$bun_diff" ]]; then
+      printf '%s\n' "$bun_diff"
+    else
       echo "  (no changes)"
     fi
 
@@ -273,6 +285,9 @@ if [[ "$INCLUDE_MCP_VENVS" -eq 1 ]]; then
     section "Python MCP server venvs: pip outdated"
     if [[ ! -f "$CONFIG" ]]; then
       echo "Claude Desktop config not found: $CONFIG"
+    elif ! python_usable; then
+      echo "PYTHON_MISSING: 1"
+      echo "python3 is not available (or is the Command Line Tools stub) — skipping Python MCP venv audit."
     else
       if ! MCP_APPLY="$APPLY" MCP_CONFIG_PATH="$CONFIG" MCP_DEADLINE="$DEADLINE" python3 << 'PYEOF'
 import json
@@ -332,7 +347,7 @@ for python_cmd, server_name in seen_pythons.items():
         continue
     try:
         result = subprocess.run(
-            [python_cmd, "-m", "pip", "list", "--outdated"],
+            [python_cmd, "-m", "pip", "list", "--outdated", "--exclude-editable", "--format=json"],
             capture_output=True,
             text=True,
             timeout=t,
@@ -342,12 +357,30 @@ for python_cmd, server_name in seen_pythons.items():
         errors += 1
         continue
 
-    outdated_output = result.stdout.strip()
-    if outdated_output:
-        print(outdated_output)
+    if result.returncode != 0:
+        print(f"  WARNING: pip list --outdated failed: {result.stderr.strip()[:200]}\n")
+        errors += 1
+        continue
+
+    try:
+        outdated_items = json.loads(result.stdout or "[]")
+        if not isinstance(outdated_items, list):
+            raise ValueError("unexpected JSON output")
+    except Exception as exc:
+        print(f"  WARNING: could not parse pip outdated JSON: {exc}\n")
+        errors += 1
+        continue
+
+    if outdated_items:
+        print(f"  {'Package':<30} {'Version':<14} {'Latest'}")
+        for item in outdated_items:
+            print(
+                f"  {str(item.get('name', '?')):<30} "
+                f"{str(item.get('version', '?')):<14} "
+                f"{item.get('latest_version', '?')}"
+            )
         if apply:
-            lines = outdated_output.split("\n")[2:]
-            pkgs = [line.split()[0] for line in lines if line.strip()]
+            pkgs = [str(item["name"]) for item in outdated_items if isinstance(item, dict) and item.get("name")]
             t = budget(45)
             if pkgs and not t:
                 print("  BUDGET_SKIP: pip install --upgrade (time budget exhausted)")
@@ -383,6 +416,9 @@ PYEOF
 fi
 
 BUDGET_SKIPPED=$(( BUDGET_SKIPPED + $(grep -c 'BUDGET_SKIP: ' "$REPORT" || true) ))
+if (( APPLY )); then
+  echo "APPLIED_STEPS: ${APPLIED_STEPS:-none}" >> "$REPORT"
+fi
 echo "UPDATE_ERRORS: $UPDATE_ERRORS" >> "$REPORT"
 echo "BUDGET_SKIPPED: $BUDGET_SKIPPED" >> "$REPORT"
 

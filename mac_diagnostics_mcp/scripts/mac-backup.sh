@@ -51,7 +51,7 @@ emit_findings() {
   fi
 
   local age snaps
-  age=$(grep -oE '^LAST_BACKUP_AGE_DAYS: [0-9]+' "$report_file" | grep -oE '[0-9]+' | head -1 || true)
+  age=$(get_metric_int LAST_BACKUP_AGE_DAYS "$report_file")
   if grep -q '^LAST_BACKUP: none' "$report_file" && ! grep -q '^DESTINATION: none' "$report_file"; then
     finding WARN backup "a destination is configured but no completed backup was found"
   elif grep -q '^LAST_BACKUP: unknown' "$report_file" && ! grep -q '^DESTINATION: none' "$report_file"; then
@@ -70,7 +70,7 @@ emit_findings() {
     finding INFO backup "a Time Machine backup is running right now"
   fi
 
-  snaps=$(grep -oE '^LOCAL_SNAPSHOTS: [0-9]+' "$report_file" | grep -oE '[0-9]+' | head -1 || true)
+  snaps=$(get_metric_int LOCAL_SNAPSHOTS "$report_file")
   if [[ "$snaps" =~ ^[0-9]+$ ]] && (( snaps > 0 )); then
     finding --suggest "storage_breakdown" INFO backup "${snaps} local Time Machine snapshot(s) present — they consume purgeable disk space"
   else

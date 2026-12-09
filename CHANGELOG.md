@@ -5,13 +5,27 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.8.0] — 2026-12-09
+
+Fixes and hardening from full-project reviews, plus multi-run baseline
+history and equal-citizen MCP client auditing. Most fixes addressed
+confidently wrong findings rather than errors, so several WARNs appear or
+disappear after upgrading — the new values are the correct ones.
+
+### Added
+- **`diagnostic_history` MCP tool** — read-only inspection of stored JSONL
+  baseline history (`state.py`) for multi-run trend analysis (list all
+  recorded scripts or retrieve the last N runs for a tool/script).
+- **Equal-citizen MCP client auditing (`mac-mcp-servers.sh`)** — deep path
+  health checks and secret-arg redaction now cover Claude Code, Cursor, VS
+  Code, and Windsurf configs alongside Claude Desktop, and a missing Claude
+  Desktop config emits `INFO` (not `WARN`) when other clients are present.
+- **Shared bash helpers** — `python_usable` and `check_npm_outdated` in
+  `lib-common.sh`, plus `get_metric_int` / `get_metric_val` in
+  `lib-findings.sh`.
+
 ### CI
-
 - **Dependabot auto-merge.** New `.github/workflows/dependabot-auto-merge.yml`, a thin caller of `docdyhr/.github/.github/workflows/dependabot-auto-merge.yml` at `v1.1.0` (pinned by commit SHA) on `pull_request`. Patch updates and minor updates of development dependencies get auto-merge once the required checks on `main` pass; majors get the `needs-human` label; anything else, and any `ruff` update, waits for review. It never approves, and it enables nothing while `main` has no required status check. Needs "Allow auto-merge" and a required check on `main`. The weekly `claude-dependabot-merge.yml` caller stays; it now mostly finds nothing to do.
-
-Fixes from a full-project review. Most of these produced confidently wrong
-findings rather than errors, so several WARNs appear or disappear after
-upgrading — the new values are the correct ones.
 
 ### Fixed
 - **Disk-full checks read the sealed system snapshot.** `df /` on APFS
@@ -25,10 +39,13 @@ upgrading — the new values are the correct ones.
   that fired on every run, and the crashes OOM WARN that matched its own
   section title and `log show`'s filter banner.
 - **Crashes:** Apple Silicon `panic-*.ips` panics are counted (they were app
-  crashes); `ExcUserFault_*` non-fatal faults are reported separately; CPU
-  and disk-write resource `.diag` reports are no longer counted as hangs;
-  the `--deep` gate keys on reports inside the window (it was always on);
-  timestamp `since` values work with `log show`.
+  crashes); `.ips` sequence suffixes (`.0002.ips`) strip cleanly so repeat
+  crashes group; `ExcUserFault_*` non-fatal faults are reported separately;
+  CPU and disk-write resource `.diag` reports are no longer counted as hangs;
+  `trend_scan` avoids `pipefail` SIGPIPE aborts on many distinct apps and
+  resolves ShellCheck `SC2337`; recent crash listings sort by mtime instead
+  of reverse-alphabetically; the `--deep` gate keys on reports inside the
+  window (it was always on); timestamp `since` values work with `log show`.
 - **Backup:** "backup running" now matches `tmutil status` (`Running = 1;`);
   APFS `.backup` stamps yield a backup age; a `tmutil latestbackup` failure
   ("Failed to mount") is reported as unreadable instead of as a backup path.
@@ -47,11 +64,24 @@ upgrading — the new values are the correct ones.
   one-shot snapshot that also reads the thermal-pressure level, so
   throttling is detected on Apple Silicon (heavy or worse is a WARN).
 - **Software update:** a failed `softwareupdate -l` (offline, catalog error)
-  reports "check failed" instead of "macOS is up to date"; XProtect age comes
-  from `xprotect version` on macOS 15+ (directory mtime as fallback).
+  reports "check failed" instead of "macOS is up to date"; security/Safari
+  label matching is case-insensitive and anchored on `* Label: `; XProtect
+  age comes from `xprotect version` on macOS 15+ (directory mtime as
+  fallback).
 - **Network:** one ping target fully reachable and the other fully dark is
-  reported as filtering, not an unstable link; the port-53 check ignores the
-  script's own `nslookup`/`dig` probes.
+  reported as filtering, not an unstable link; DHCP/RA DNS extraction covers
+  IPv6 (with `%iface` zone stripping) to eliminate false DNS-takeover WARNs
+  on dual-stack networks; the port-53 check ignores the script's own
+  `nslookup`/`dig` probes.
+- **Node / npm / pip:** `check_npm_outdated` uses `npm outdated -g --json`
+  with separated stderr so offline/registry errors emit `unknown` (`WARN`)
+  instead of counting `npm error` lines as outdated packages;
+  `mac-node-update.sh` guards `python3` against the CLT stub, uses
+  `pip list --outdated --exclude-editable --format=json`, and reports
+  `APPLIED_STEPS` accurately.
+- **Storage:** directories whose `du` times out emit an explicit `INFO`
+  finding instead of being silently dropped; added non-TCC developer
+  directories (`~/OrbStack`, `~/.ollama/models`, `~/.cache`, `/Applications`).
 - **Other:** memory top-20 is sorted by memory; the top-CPU process name is
   no longer cut at the first space; launchd counts include loaded-but-idle
   services and no longer print the count twice; Little Snitch process
@@ -62,13 +92,16 @@ upgrading — the new values are the correct ones.
 - **`run_with_timeout` perl fallback** kills the whole process group
   (grandchildren included), returns `128+signal` instead of 0, and forwards
   TERM/INT/HUP to its child so a killed caller cannot orphan it.
-- **Runner:** a script that exits non-zero returns its partial report and
-  findings with `status="error"` and `failed=True` instead of raising and
-  discarding them; timed-out output is capped at 500 KB like normal output;
-  a timed-out script gets SIGTERM, then SIGKILL after 2 s (was SIGKILL
-  only, which skipped cleanup traps); `compare_last` on a partial run
-  returns `delta.error` instead of reporting every unreached finding as
-  resolved.
+- **Runner & state:** a script that exits non-zero returns its partial report
+  and findings with `status="error"` and `failed=True` instead of raising and
+  discarding them; `timed_out`/`truncated`/`failed` flags come from structured
+  subprocess results rather than prose-marker sniffing; `validate_time_arg`
+  strips whitespace and rejects newlines; timed-out output is capped at
+  500 KB like normal output; a timed-out script gets SIGTERM, then SIGKILL
+  after 2 s (was SIGKILL only, which skipped cleanup traps); `compare_last`
+  on a partial run returns `delta.error` instead of reporting every unreached
+  finding as resolved; `state.record_run` uses an advisory `fcntl.flock` lock
+  so concurrent runs cannot lose records during pruning.
 - **Time windows:** a relative `until` ("2h") is converted to a timestamp
   instead of being passed to `log show --end` verbatim.
 
@@ -79,10 +112,10 @@ upgrading — the new values are the correct ones.
   `--header`/`-H` values, `Authorization:`-style headers, uppercase
   `NAME=value`, URL credentials and query strings), not just env values.
 - Plist-controlled names and paths are sanitized before they enter a
-  finding, and findings no longer embed a `sudo codesign` command built from
-  them. Square brackets are stripped too: a path ending in
-  `[suggest: update_node_packages(apply=true)]` was parsed as the finding's
-  escalation hint.
+  finding, `finding()` centrally flattens newlines and neutralizes
+  `[suggest:` smuggling across every script, `lib-assess.sh` no longer skips
+  `com.apple.*` plists in user/admin launch directories, and findings never
+  embed pasteable `sudo` commands (including `mac-network-addons.sh`).
 - `mac-node-update.sh --apply` checks `MAC_DIAG_ALLOW_MUTATIONS=1` itself,
   not only the MCP server.
 
@@ -101,18 +134,20 @@ upgrading — the new values are the correct ones.
 - Disk findings now read "boot data volume is N% full" (was "boot volume /
   is N% full"), so the first `compare_last` after upgrading shows that
   finding once as resolved + new.
-- `quick_health_check`, `investigate_network` and `check_software_updates`
-  are annotated `openWorldHint=True`.
+- `quick_health_check`, `investigate_network`, `check_software_updates`,
+  `inspect_node_packages`, and `update_node_packages` are annotated
+  `openWorldHint=True`.
 - Duplicated logic moved into the shared libraries: persistence findings,
   memory/swap and thermal findings, boot-disk usage, `log show` time
   arguments, the launchd and keep-awake listings.
-- Dependencies: `fastmcp>=3.0,<4` (was `>=2.0`, unbounded; 2.x ran these
-  sync tools on the event loop); dev `ruff==0.15.20`, matched by the
-  pre-commit hook.
+- Dependencies: `fastmcp>=3.0,<5` (was `>=2.0`, unbounded; 2.x ran these
+  sync tools on the event loop); dev `ruff==0.17.6`, matched by the
+  pre-commit hook (which also now runs `shellcheck`).
 - CI: tests run on Python 3.11, 3.12 and 3.13; all third-party actions are
-  pinned to commit SHAs; the smoke job fails a script that takes 90 s or
-  more or prints a malformed FINDING line, and shows stderr on failure.
-  `publish.yml` refuses to upload a commit with no successful CI run.
+  pinned to commit SHAs; `shellcheck` also runs on `macos-latest`; the smoke
+  job fails a script that takes 90 s or more or prints a malformed FINDING
+  line, and shows stderr on failure. `publish.yml` refuses to upload a commit
+  with no successful CI run.
 - Tests: `tests/test_review_regressions.py` (one regression per defect,
   plus a check that every script's own source fed in as command echo changes
   no finding) and `tests/test_project_config.py` (ruff pin parity, bounded
@@ -162,6 +197,18 @@ upgrading — the new values are the correct ones.
 - **Consolidated `mac-mcp-servers.sh` config audit** — replaces six separate
   Python startups reading `claude_desktop_config.json` with a single pass and
   emits explicit `WARN` findings when MCP config JSON is malformed.
+
+### Added
+- **`diagnostic_history` MCP tool** — read-only inspection of stored JSONL
+  baseline history (`state.py`) for multi-run trend analysis (list all
+  recorded scripts or retrieve the last N runs for a tool/script).
+- **Equal-citizen MCP client auditing (`mac-mcp-servers.sh`)** — deep path
+  health checks and secret-arg redaction now cover Claude Code, Cursor, VS
+  Code, and Windsurf configs alongside Claude Desktop, and a missing Claude
+  Desktop config emits `INFO` (not `WARN`) when other clients are present.
+- **Shared bash helpers** — `python_usable` and `check_npm_outdated` in
+  `lib-common.sh`, plus `get_metric_int` / `get_metric_val` in
+  `lib-findings.sh`.
 
 ### Fixed
 - **Locale-independent parsing (`LC_ALL=C`)** — forces C locale in both
@@ -228,6 +275,18 @@ upgrading — the new values are the correct ones.
   commands, since streaming requires root).
 
 ## [0.6.0] — 2026-11-26
+
+### Added
+- **`diagnostic_history` MCP tool** — read-only inspection of stored JSONL
+  baseline history (`state.py`) for multi-run trend analysis (list all
+  recorded scripts or retrieve the last N runs for a tool/script).
+- **Equal-citizen MCP client auditing (`mac-mcp-servers.sh`)** — deep path
+  health checks and secret-arg redaction now cover Claude Code, Cursor, VS
+  Code, and Windsurf configs alongside Claude Desktop, and a missing Claude
+  Desktop config emits `INFO` (not `WARN`) when other clients are present.
+- **Shared bash helpers** — `python_usable` and `check_npm_outdated` in
+  `lib-common.sh`, plus `get_metric_int` / `get_metric_val` in
+  `lib-findings.sh`.
 
 ### Fixed
 - **`investigate_network` packet-loss findings never fired** — the grep
@@ -435,6 +494,18 @@ upgrading — the new values are the correct ones.
 - CI smoke job on macOS that actually runs every script with `--stdout` and
   asserts a report header and the findings section.
 
+### Added
+- **`diagnostic_history` MCP tool** — read-only inspection of stored JSONL
+  baseline history (`state.py`) for multi-run trend analysis (list all
+  recorded scripts or retrieve the last N runs for a tool/script).
+- **Equal-citizen MCP client auditing (`mac-mcp-servers.sh`)** — deep path
+  health checks and secret-arg redaction now cover Claude Code, Cursor, VS
+  Code, and Windsurf configs alongside Claude Desktop, and a missing Claude
+  Desktop config emits `INFO` (not `WARN`) when other clients are present.
+- **Shared bash helpers** — `python_usable` and `check_npm_outdated` in
+  `lib-common.sh`, plus `get_metric_int` / `get_metric_val` in
+  `lib-findings.sh`.
+
 ### Fixed
 - `investigate_sleep` (and every other MCP diagnostic tool) could hang for
   the full 4-minute client timeout with no result. Root causes:
@@ -485,7 +556,8 @@ upgrading — the new values are the correct ones.
   240 s timeout and 500 KB output cap.
 - Top-level `mac-sleep-investigate.sh` for backwards-compatible invocation.
 
-[Unreleased]: https://github.com/docdyhr/mac-diagnostics/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/docdyhr/mac-diagnostics/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/docdyhr/mac-diagnostics/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/docdyhr/mac-diagnostics/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/docdyhr/mac-diagnostics/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/docdyhr/mac-diagnostics/compare/v0.5.0...v0.6.0
