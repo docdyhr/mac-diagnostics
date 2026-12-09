@@ -61,7 +61,9 @@ jobs:
 
       - name: shellcheck (macOS latest)
         if: matrix.python-version == '3.12'
-        run: shellcheck --shell=bash mac_diagnostics_mcp/scripts/*.sh
+        run: |
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install shellcheck
+          shellcheck --shell=bash mac_diagnostics_mcp/scripts/*.sh
 
       - name: Smoke test diagnostic scripts
         # Each script runs for real on the runner. Beyond "it ran", check the
