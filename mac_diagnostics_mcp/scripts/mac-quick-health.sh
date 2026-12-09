@@ -37,7 +37,7 @@ emit_findings() {
   local report_file="$1"
 
   local disk_pct
-  disk_pct=$(grep -oE '^BOOT_DISK_PCT: [0-9]+' "$report_file" | grep -oE '[0-9]+$' | head -1 || true)
+  disk_pct=$(get_metric_int BOOT_DISK_PCT "$report_file")
   if [[ "$disk_pct" =~ ^[0-9]+$ ]]; then
     if (( disk_pct >= 95 )); then
       finding --suggest "investigate_disk(verbose=true)" CRIT disk "boot data volume is ${disk_pct}% full"
@@ -55,7 +55,7 @@ emit_findings() {
   fi
 
   local crashes_found
-  crashes_found=$(grep -oE '^RECENT_CRASH_REPORTS_24H: [0-9]+' "$report_file" | grep -oE '[0-9]+$' | head -1 || true)
+  crashes_found=$(get_metric_int RECENT_CRASH_REPORTS_24H "$report_file")
   if [[ "$crashes_found" =~ ^[0-9]+$ ]] && (( crashes_found >= 5 )); then
     finding --suggest "investigate_crashes" WARN crashes "${crashes_found} recent crash report(s) in the last 24h"
   fi

@@ -40,21 +40,37 @@ done
 emit_findings() {
   local report_file="$1"
 
-  local total missing other_clients line
+  local total missing other_clients line audited_any=0
+  other_clients=$(grep -cE '^(Claude Code|Cursor|VS Code|Windsurf): [0-9]+ server' "$report_file" || true)
+
   if grep -q '^CLAUDE_CONFIG_FOUND: no' "$report_file"; then
-    finding WARN mcp "Claude Desktop config not found — deep audit skipped"
+    if (( other_clients > 0 )); then
+      finding INFO mcp "Claude Desktop config not found — audited other detected MCP client(s)"
+    else
+      finding WARN mcp "no MCP client configs found (Claude Desktop, Claude Code, Cursor, VS Code, Windsurf)"
+    fi
   elif grep -q '^CONFIG_PARSE_ERROR: 1' "$report_file"; then
     finding WARN mcp "Claude Desktop config could not be parsed (invalid JSON or unreadable)"
   else
     total=$(grep -oE '^Total servers: [0-9]+' "$report_file" | grep -oE '[0-9]+' | head -1 || true)
-    [[ -n "$total" ]] && finding INFO mcp "${total} MCP servers configured in Claude Desktop"
-
-    missing=$(grep -c '\[MISSING\]' "$report_file" || true)
-    if (( missing > 0 )); then
-      finding WARN mcp "${missing} broken path reference(s) — servers will fail to start"
-    elif [[ -n "$total" ]] || grep -q '^No mcpServers found in config\.' "$report_file"; then
-      finding INFO mcp "no broken path references found"
+    if [[ -n "$total" ]]; then
+      finding INFO mcp "${total} MCP servers configured in Claude Desktop"
+      audited_any=1
+    elif grep -q '^No mcpServers found in config\.' "$report_file"; then
+      audited_any=1
     fi
+  fi
+
+  if (( other_clients > 0 )); then
+    finding INFO mcp "${other_clients} other MCP client config(s) detected (Claude Code/Cursor/VS Code/Windsurf)"
+    audited_any=1
+  fi
+
+  missing=$(grep -c '\[MISSING\]' "$report_file" || true)
+  if (( missing > 0 )); then
+    finding WARN mcp "${missing} broken path reference(s) — servers will fail to start"
+  elif (( audited_any )); then
+    finding INFO mcp "no broken path references found"
   fi
 
   if grep -q '^PYTHON_MISSING: 1' "$report_file"; then
@@ -67,11 +83,6 @@ emit_findings() {
   while IFS= read -r line; do
     finding WARN mcp "MCP config parse error in ${line#OTHER_CLIENT_PARSE_ERROR: }"
   done < <(grep '^OTHER_CLIENT_PARSE_ERROR: ' "$report_file" || true)
-
-  other_clients=$(grep -cE '^(Claude Code|Cursor|VS Code|Windsurf): [0-9]+ server' "$report_file" || true)
-  if (( other_clients > 0 )); then
-    finding INFO mcp "${other_clients} other MCP client config(s) detected (Claude Code/Cursor/VS Code/Windsurf)"
-  fi
 }
 
 print_interpretation() {
@@ -107,18 +118,9 @@ To reload servers after editing config:
 INTERP
 }
 
-# python3 parses the JSON configs. /usr/bin/python3 without the Command Line
-# Tools is a stub that pops an install dialog, so treat it as missing.
-python_usable() {
-  local py
-  py=$(command -v python3 2>/dev/null) || return 1
-  if [[ "$py" == /usr/bin/python3 ]] && ! xcode-select -p >/dev/null 2>&1; then
-    return 1
-  fi
-  return 0
-}
-
 # Run a python program from stdin under a timeout; never abort the script.
+# Uses python_usable from lib-common.sh so the /usr/bin/python3 CLT stub never
+# pops an install dialog.
 run_python() {
   if ! python_usable; then
     echo "PYTHON_MISSING: 1"
@@ -381,7 +383,52 @@ echo "Running: other MCP client configs" >&2
   run_python 20 << 'PYEOF'
 import json
 import os
+import re
 
+_SECRET_WORDS = {
+    "token", "key", "apikey", "secret", "password", "passwd", "pass",
+    "auth", "authorization", "credential", "credentials", "header", "bearer",
+}
+_SECRET_VALUE = re.compile(r"^(ghp_|gho_|ghs_|github_pat_|sk-|xox[abpr]-|AKIA|glpat-|Bearer\s)", re.I)
+_SECRET_HEADER = re.compile(r"^\s*(authorization|proxy-authorization|cookie|[\w-]*(key|token|secret)[\w-]*)\s*:", re.I)
+
+
+def _is_secret_flag(flag):
+    if flag == "-H":
+        return True
+    if not flag.startswith("-"):
+        return False
+    parts = re.split(r"[-_]+", flag.lstrip("-").lower())
+    return any(p in _SECRET_WORDS for p in parts)
+
+
+def redact_arg(arg, prev=""):
+    a = str(arg)
+    if prev and _is_secret_flag(prev):
+        return "<redacted>"
+    if _SECRET_VALUE.match(a) or _SECRET_HEADER.match(a):
+        return "<redacted>"
+    m = re.match(r"^(--?[\w-]+)=(.*)$", a)
+    if m:
+        return m.group(1) + "=<redacted>" if _is_secret_flag(m.group(1)) else a
+    m = re.match(r"^([A-Z_][A-Z0-9_]*)=(.+)$", a)
+    if m:
+        return m.group(1) + "=<redacted>"
+    if "://" in a:
+        a = re.sub(r"://[^/@\s]+@", "://<redacted>@", a)
+        a = re.sub(r"\?.*$", "?<redacted>", a)
+    return a
+
+
+def redact_args(args):
+    out, prev = [], ""
+    for a in args:
+        out.append(redact_arg(a, prev))
+        prev = str(a)
+    return out
+
+
+home = os.path.expanduser("~")
 candidates = [
     ("Claude Code", "~/.claude.json"),
     ("Cursor", "~/.cursor/mcp.json"),
@@ -402,7 +449,9 @@ for client, path in candidates:
             raise ValueError("top-level JSON value is not an object")
         # Claude Desktop/Cursor/Windsurf: "mcpServers"; VS Code mcp.json:
         # top-level "servers" (older settings.json: "mcp": {"servers"}).
-        servers = data.get("mcpServers") or data.get("servers") or (data.get("mcp") or {}).get("servers") or {}
+        mcp_section = data.get("mcp")
+        nested_servers = mcp_section.get("servers") if isinstance(mcp_section, dict) else None
+        servers = data.get("mcpServers") or data.get("servers") or nested_servers or {}
         if not isinstance(servers, dict):
             servers = {}
         servers = dict(servers)
@@ -416,6 +465,33 @@ for client, path in candidates:
                         servers.setdefault(k, ps[k])
         names = ", ".join(sorted(servers)) or "(none)"
         print(f"{client}: {len(servers)} server(s) — {names}")
+        # Deep path-health and redacted-arg audit for each server.
+        for name in sorted(servers):
+            cfg = servers[name] if isinstance(servers[name], dict) else {}
+            cmd = str(cfg.get("command", ""))
+            args = cfg.get("args", [])
+            if not isinstance(args, list):
+                args = []
+            env = cfg.get("env", {})
+            if cmd:
+                cmd_disp = cmd.replace(home, "~")
+                if cmd.startswith("/"):
+                    ok = os.path.isfile(cmd) and os.access(cmd, os.X_OK)
+                    status = "OK" if ok else "MISSING"
+                    print(f"  {name}: command={cmd_disp} [{status}]")
+                else:
+                    first = redact_args(args)[0].replace(home, "~") if args else ""
+                    print(f"  {name}: command={cmd_disp} {first}".rstrip())
+                if os.path.basename(cmd).startswith("python") and args and not str(args[0]).startswith("-"):
+                    script = str(args[0])
+                    s_status = "OK" if os.path.isfile(script) else "MISSING"
+                    print(f"    script={script.replace(home, '~')} [{s_status}]")
+            elif cfg.get("url"):
+                url = redact_arg(str(cfg["url"]))
+                print(f"  {name}: url={url}")
+            if isinstance(env, dict) and env:
+                keys = ", ".join(sorted(env))
+                print(f"    env keys (redacted): {keys}")
     except Exception as e:
         print(f"OTHER_CLIENT_PARSE_ERROR: {client}")
         print(f"{client}: config exists but could not be parsed ({e})")

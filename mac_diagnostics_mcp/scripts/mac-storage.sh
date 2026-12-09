@@ -47,7 +47,7 @@ emit_findings() {
   local report_file="$1"
 
   local pct snaps line path mb gb
-  pct=$(grep -oE '^BOOT_PCT: [0-9]+' "$report_file" | grep -oE '[0-9]+' | head -1 || true)
+  pct=$(get_metric_int BOOT_PCT "$report_file")
   if [[ "$pct" =~ ^[0-9]+$ ]]; then
     if (( pct >= 95 )); then
       finding --suggest "investigate_disk(verbose=true)" CRIT disk "boot data volume is ${pct}% full"
@@ -62,13 +62,20 @@ emit_findings() {
     finding INFO storage "app container folders not measured — re-run with deep=true (may raise macOS privacy prompts)"
   fi
 
-  snaps=$(grep -oE '^LOCAL_SNAPSHOTS: [0-9]+' "$report_file" | grep -oE '[0-9]+' | head -1 || true)
+  snaps=$(get_metric_int LOCAL_SNAPSHOTS "$report_file")
   if [[ "$snaps" =~ ^[0-9]+$ ]] && (( snaps > 5 )); then
     finding --suggest "backup_audit" INFO backup "${snaps} local Time Machine snapshots — check backup health if the disk is under pressure"
   fi
 
-  # Flag heavyweight consumers: >=10 GB WARN, >=5 GB INFO.
+  # Flag heavyweight consumers: >=10 GB WARN, >=5 GB INFO, and never silently
+  # drop a directory whose `du` timed out (often the largest ones).
   while IFS= read -r line; do
+    if [[ "$line" == *" unknown" ]]; then
+      path="${line#CONSUMER_MB: }"
+      path="${path% unknown}"
+      finding INFO storage "${path} size timed out (>6s) — likely large or high file count"
+      continue
+    fi
     path=$(echo "$line" | sed -E 's/^CONSUMER_MB: (.*) [0-9]+$/\1/')
     mb=$(echo "$line" | grep -oE '[0-9]+$' || true)
     [[ "$mb" =~ ^[0-9]+$ ]] || continue
@@ -133,11 +140,15 @@ run --timeout 80 "Heavy directories (du, bounded)" \
              "$HOME/Library/Developer/CoreSimulator" \
              ${extra[@]+"${extra[@]}"} \
              "$HOME/Library/Application Support/Docker" \
+             "$HOME/OrbStack" \
+             "$HOME/.ollama/models" \
+             "$HOME/.cache" \
              "$HOME/Library/Application Support/MobileSync/Backup" \
              "$HOME/Downloads" \
+             /Applications \
              /Library/Caches; do
       if [[ -d "$d" ]]; then
-        mb=$(run_with_timeout 8 du -smx "$d" 2>/dev/null | cut -f1 || true)
+        mb=$(run_with_timeout 6 du -smx "$d" 2>/dev/null | cut -f1 || true)
         echo "CONSUMER_MB: $d ${mb:-unknown}"
       fi
     done

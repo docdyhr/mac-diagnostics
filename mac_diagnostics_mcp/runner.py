@@ -34,7 +34,7 @@ FINDING_RE = re.compile(
 # Validated before passing to scripts: relative windows ("30m", "12h", "7d")
 # or local timestamps ("2026-05-21", "2026-05-21 22:00", "2026-05-21 22:00:00").
 _TIME_ARG_RE = re.compile(
-    r"^(?:\d+[smhd]|\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?)$"
+    r"\A(?:\d+[smhd]|\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?)\Z"
 )
 
 _SEVERITY_RANK = {"INFO": 0, "WARN": 1, "CRIT": 2}
@@ -61,15 +61,22 @@ class DiagnosticResult(TypedDict):
     delta: NotRequired[Delta]
 
 
-def validate_time_arg(name: str, value: str | None) -> None:
+def validate_time_arg(name: str, value: str | None) -> str | None:
     """Reject malformed or flag-like time window arguments early."""
     if value is None:
-        return
-    if not _TIME_ARG_RE.match(value.strip()):
+        return None
+    if "\n" in value or "\r" in value:
         raise ValueError(
             f"Invalid {name}={value!r}; expected relative duration like '12h'/'2d' "
             "or timestamp 'YYYY-MM-DD[ HH:MM[:SS]]'."
         )
+    cleaned = value.strip()
+    if not _TIME_ARG_RE.match(cleaned):
+        raise ValueError(
+            f"Invalid {name}={value!r}; expected relative duration like '12h'/'2d' "
+            "or timestamp 'YYYY-MM-DD[ HH:MM[:SS]]'."
+        )
+    return cleaned
 
 
 def _build_env() -> dict[str, str]:
@@ -144,19 +151,25 @@ def worst_severity(findings: list[Finding]) -> str:
     return {0: "info", 1: "warn", 2: "crit"}[worst]
 
 
-def run_diagnostic(
+def _run_diagnostic_raw(
     script_name: str, *, _timeout: int = SCRIPT_TIMEOUT_SECS, **kwargs
-) -> str:
+) -> tuple[str, bool, bool, bool]:
+    """Run a diagnostic script, returning (report, timed_out, truncated, failed)."""
     script = SCRIPTS_DIR / script_name
     if not script.exists():
         raise FileNotFoundError(f"Script not found: {script}")
 
+    normalized_kwargs = dict(kwargs)
     for time_key in ("since", "until"):
-        if time_key in kwargs and isinstance(kwargs[time_key], str):
-            validate_time_arg(time_key, kwargs[time_key])
+        if time_key in normalized_kwargs and isinstance(
+            normalized_kwargs[time_key], str
+        ):
+            normalized_kwargs[time_key] = validate_time_arg(
+                time_key, normalized_kwargs[time_key]
+            )
 
     cmd = [str(script), "--stdout"]
-    for k, v in kwargs.items():
+    for k, v in normalized_kwargs.items():
         if v is None or v is False:
             continue
         flag = f"--{k.replace('_', '-')}"
@@ -181,9 +194,12 @@ def run_diagnostic(
             out, _ = proc.communicate(timeout=10)
         except subprocess.TimeoutExpired:
             out = ""
+        capped, truncated = _cap_output_with_flag(out or "")
         return (
-            _cap_output(out or "")
-            + f"\n[TIMED OUT after {_timeout}s — partial report above]"
+            capped + f"\n[TIMED OUT after {_timeout}s — partial report above]",
+            True,
+            truncated,
+            False,
         )
 
     if proc.returncode != 0:
@@ -191,22 +207,39 @@ def run_diagnostic(
         # command aborts it mid-report. Keep whatever it printed (and the
         # findings in it) instead of discarding the partial report.
         tail = (err or "").strip()[-2000:]
+        capped, truncated = _cap_output_with_flag(out or "")
         return (
-            _cap_output(out or "").strip()
+            capped.strip()
             + f"\n{SCRIPT_FAILED_MARKER} exit code {proc.returncode}]"
-            + (f"\nstderr:\n{tail}" if tail else "")
+            + (f"\nstderr:\n{tail}" if tail else ""),
+            False,
+            truncated,
+            True,
         )
 
-    return _cap_output(out).strip()
+    capped, truncated = _cap_output_with_flag(out)
+    return capped.strip(), False, truncated, False
+
+
+def run_diagnostic(
+    script_name: str, *, _timeout: int = SCRIPT_TIMEOUT_SECS, **kwargs
+) -> str:
+    report, _, _, _ = _run_diagnostic_raw(script_name, _timeout=_timeout, **kwargs)
+    return report
+
+
+def _cap_output_with_flag(out: str) -> tuple[str, bool]:
+    """Bound output to MAX_OUTPUT_BYTES, returning (text, truncated)."""
+    encoded = out.encode("utf-8", errors="replace")
+    if len(encoded) > MAX_OUTPUT_BYTES:
+        capped = encoded[:MAX_OUTPUT_BYTES].decode("utf-8", errors="replace")
+        return capped + "\n[OUTPUT TRUNCATED AT 500KB]", True
+    return out, False
 
 
 def _cap_output(out: str) -> str:
     """Bound output to MAX_OUTPUT_BYTES, marking the cut."""
-    encoded = out.encode("utf-8", errors="replace")
-    if len(encoded) > MAX_OUTPUT_BYTES:
-        out = encoded[:MAX_OUTPUT_BYTES].decode("utf-8", errors="replace")
-        out += "\n[OUTPUT TRUNCATED AT 500KB]"
-    return out
+    return _cap_output_with_flag(out)[0]
 
 
 def run_diagnostic_structured(script_name: str, **kwargs) -> DiagnosticResult:
@@ -231,11 +264,10 @@ def run_diagnostic_structured(script_name: str, **kwargs) -> DiagnosticResult:
     record_state = bool(kwargs.pop("_record_state", True))
     timeout = int(kwargs.pop("_timeout", SCRIPT_TIMEOUT_SECS))
 
-    report = run_diagnostic(script_name, _timeout=timeout, **kwargs)
+    report, timed_out, truncated, failed = _run_diagnostic_raw(
+        script_name, _timeout=timeout, **kwargs
+    )
     findings = extract_findings(report)
-    timed_out = "[TIMED OUT after" in report
-    truncated = "[OUTPUT TRUNCATED" in report
-    failed = SCRIPT_FAILED_MARKER in report
 
     status = worst_severity(findings)
     if failed and status in ("ok", "info"):

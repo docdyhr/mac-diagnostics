@@ -152,8 +152,9 @@ compute them before launching jobs.
   three guards when touching that tool. An apply run shares one 135s budget
   (`step_timeout`); a step that does not fit is skipped and reported.
 - **Open-world tools** (`quick_health_check`, `investigate_network`,
-  `check_software_updates`) carry `openWorldHint=True` — keep the hint true
-  for any tool that contacts outside hosts.
+  `check_software_updates`, `inspect_node_packages`, `update_node_packages`)
+  carry `openWorldHint=True` — keep the hint true for any tool that contacts
+  outside hosts.
 - **Privacy prompts are opt-in.** Anything that can raise a macOS TCC or
   Automation prompt (app containers in `mac-storage.sh`, System Events login
   items in `mac-startup-items.sh`) runs only behind an explicit flag

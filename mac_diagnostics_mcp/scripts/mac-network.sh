@@ -102,7 +102,7 @@ emit_findings() {
     finding WARN dns "macOS resolver stack (mDNSResponder) failed to resolve apple.com while direct dig worked"
   fi
 
-  local cfg_svc cfg_manual cfg_dhcp_raw cfg_dhcp cfg_eff known unknown_eff ip
+  local cfg_svc cfg_manual cfg_dhcp_raw cfg_dhcp cfg_eff known unknown_eff ip ip_base
   cfg_svc=$(val_of DNSCFG_SERVICE)
   cfg_manual=$(val_of DNSCFG_MANUAL)
   cfg_dhcp_raw=$(val_of DNSCFG_DHCP)
@@ -116,7 +116,10 @@ emit_findings() {
     known=" ${cfg_manual% } ${cfg_dhcp% } "
     unknown_eff=""
     for ip in $cfg_eff; do
-      if [[ "$known" != *" $ip "* ]]; then unknown_eff="$unknown_eff $ip"; fi
+      ip_base="${ip%%\%*}"
+      if [[ "$known" != *" $ip "* && "$known" != *" $ip_base "* ]]; then
+        unknown_eff="$unknown_eff $ip"
+      fi
     done
     if [[ -n "$unknown_eff" ]]; then
       finding WARN dns "effective default resolver(s)${unknown_eff} match neither manual nor DHCP DNS config — a VPN, profile, or local DNS proxy has taken over DNS"
@@ -129,7 +132,7 @@ emit_findings() {
   while IFS= read -r line; do
     entry=${line#HOSTS_CUSTOM: }
     [[ "$entry" == "none" ]] && continue
-    if echo "$entry" | grep -qiE 'apple|google|cloudflare|quad9|nextdns|opendns|dns'; then
+    if grep -qiE 'apple|google|cloudflare|quad9|nextdns|opendns|dns' <<< "$entry"; then
       finding WARN dns "/etc/hosts overrides a well-known domain: ${entry}"
     else
       finding INFO dns "/etc/hosts custom entry: ${entry}"
@@ -257,7 +260,20 @@ run --timeout 15 "DNS config sources (manual / DHCP / effective)" \
     echo "DNSCFG_SERVICE: $svc"
     ns=$(networksetup -getdnsservers "$svc" 2>/dev/null | grep -vE "^There aren" | tr "\n" " " || true)
     echo "DNSCFG_MANUAL: ${ns:-none (DHCP)}"
-    dhcp=$(ipconfig getsummary "${iface:-en0}" 2>/dev/null | grep "domain_name_server" | grep -oE "([0-9]{1,3}\.){3}[0-9]{1,3}" | sort -u | tr "\n" " " || true)
+    dhcp=$( { ipconfig getsummary "${iface:-en0}" 2>/dev/null; ipconfig getv6summary "${iface:-en0}" 2>/dev/null; } \
+      | awk "
+        /domain_name_server|RDNSS|ServerAddresses|^[[:space:]]*DNS[[:space:]]*:/ { in_dns=1 }
+        in_dns {
+          line = \$0
+          while (match(line, /[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+|[0-9a-fA-F]*:[0-9a-fA-F:]*:[0-9a-fA-F]*/)) {
+            tok = substr(line, RSTART, RLENGTH)
+            if (tok ~ /[0-9a-fA-F]/ && tok != \"::\") print tok
+            line = substr(line, RSTART + RLENGTH)
+          }
+          if (\$0 ~ /\\}/) in_dns=0
+          else if (\$0 !~ /\\{/ && \$0 !~ /<array>/ && \$0 !~ /^[[:space:]]*[0-9]+[[:space:]]*:/) in_dns=0
+        }
+      " | sort -u | tr "\n" " " || true)
     echo "DNSCFG_DHCP: ${dhcp:-unknown} (interface ${iface:-unknown})"
     eff=$(scutil --dns 2>/dev/null | awk "
       /^DNS configuration \(for scoped queries\)/ { exit }

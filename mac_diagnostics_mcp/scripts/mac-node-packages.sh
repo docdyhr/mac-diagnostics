@@ -47,9 +47,13 @@ emit_findings() {
     finding INFO node "${installs} Node.js installation(s) detected"
   fi
 
-  outdated=$(grep -oE '^NPM_OUTDATED_COUNT: [0-9]+' "$report_file" | grep -oE '[0-9]+' | head -1 || true)
-  if [[ "$outdated" =~ ^[0-9]+$ ]] && (( outdated > 0 )); then
-    finding --suggest "update_node_packages" INFO node "${outdated} global npm package(s) have updates available"
+  if grep -q '^NPM_OUTDATED_COUNT: unknown' "$report_file"; then
+    finding WARN node "npm outdated check failed (offline or registry unreachable) — outdated package count unknown"
+  else
+    outdated=$(grep -oE '^NPM_OUTDATED_COUNT: [0-9]+' "$report_file" | grep -oE '[0-9]+' | head -1 || true)
+    if [[ "$outdated" =~ ^[0-9]+$ ]] && (( outdated > 0 )); then
+      finding --suggest "update_node_packages" INFO node "${outdated} global npm package(s) have updates available"
+    fi
   fi
 
   if grep -q '^BUN_FOUND: no' "$report_file"; then
@@ -159,23 +163,15 @@ run --timeout 45 "Homebrew npm global packages ($BREW_PREFIX prefix)" \
 # shellcheck disable=SC2016
 run --timeout 45 "Homebrew npm outdated packages" \
   bash -c '
-    brew_prefix="$1"
+    source "$1/lib-common.sh"
+    brew_prefix="$2"
     if [[ ! -x "$brew_prefix/bin/npm" ]]; then
       echo "Homebrew npm not found — skipping."
       echo "NPM_OUTDATED_COUNT: 0"
     else
-      echo "(exit code 1 = updates available; this is normal npm behaviour)"
-      echo
-      out=$("$brew_prefix/bin/npm" outdated -g --prefix "$brew_prefix" 2>&1 || true)
-      if [[ -n "$out" ]]; then
-        echo "$out"
-        count=$(echo "$out" | grep -vE "^(Package[[:space:]]|npm WARN|npm notice|$)" | grep -c . || true)
-      else
-        count=0
-      fi
-      echo "NPM_OUTDATED_COUNT: $count"
+      check_npm_outdated "$brew_prefix/bin/npm" "$brew_prefix" 35
     fi
-  ' _ "$BREW_PREFIX"
+  ' _ "$SCRIPT_DIR" "$BREW_PREFIX"
 
 # shellcheck disable=SC2016
 run --timeout 30 "Claude Code internal npm (Hermes — informational only)" \

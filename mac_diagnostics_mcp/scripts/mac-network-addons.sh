@@ -83,7 +83,7 @@ emit_findings() {
     fi
 
     if grep -q '^LS_CLI: root-required' "$report_file"; then
-      finding INFO addons "Little Snitch rules/traffic-log export is root-gated — run manually: sudo littlesnitch export-model ~/ls-model.json"
+      finding INFO addons "Little Snitch rules/traffic-log export requires root privileges — run littlesnitch export-model manually as an admin"
     fi
   fi
 
@@ -106,7 +106,7 @@ emit_findings() {
   if grep -q '^ESLOGGER: present' "$report_file"; then
     local ev
     ev=$(grep -oE '^ESLOGGER_EVENTS: [0-9]+' "$report_file" | head -1 | cut -d' ' -f2 || true)
-    finding INFO addons "Apple eslogger available (${ev:-?} ES event types) — capture needs sudo: sudo eslogger exec | head -50"
+    finding INFO addons "Apple eslogger available (${ev:-?} ES event types) — live capture requires root privileges"
   fi
 
   if grep -q '^DNSCRYPT_LOCAL: listening' "$report_file"; then

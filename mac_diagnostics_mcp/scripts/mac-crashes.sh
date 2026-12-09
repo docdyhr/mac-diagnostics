@@ -72,7 +72,7 @@ trend_scan() {
   : > "$names"; : > "$hangs"
   local crash_total=0 panic_total=0 older_panics=0 oom_total=0 fault_total=0 all_disk_artifacts=0
 
-  local dir f base name mtime
+  local dir f base name mtime event_line
   for dir in "${dirs[@]}"; do
     [[ -d "$dir" ]] || continue
     while IFS= read -r f; do
@@ -94,7 +94,7 @@ trend_scan() {
         # Apple Silicon (Monterey+) writes panic-full-*.ips / panic-base-*.ips.
         Kernel-*.ips|panic-*.ips|*.panic) panic_total=$((panic_total + 1)) ;;
         *.ips)
-          name="${base%-????-??-??-??????.ips}"
+          name="${base%-????-??-??-??????*.ips}"
           echo "$name" >> "$names"; crash_total=$((crash_total + 1)) ;;
         *.crash)
           name="${base%_????-??-??-??????_*.crash}"
@@ -103,7 +103,8 @@ trend_scan() {
         *_????-??-??-??????_*.diag)
           # Microstackshot .diag files also cover CPU-usage and disk-write
           # resource reports; only "Event: hang" is a hang.
-          if grep -m1 -E '^Event:' "$f" 2>/dev/null | grep -qE '^Event:[[:space:]]+hang'; then
+          event_line=$(grep -m1 -E '^Event:' "$f" 2>/dev/null || true)
+          if [[ "$event_line" =~ ^Event:[[:space:]]+hang ]]; then
             name="${base%_????-??-??-??????_*.diag}"
             echo "$name" >> "$hangs"
           fi ;;
@@ -117,17 +118,13 @@ trend_scan() {
   if (( cutoff > 0 )); then echo "WINDOW_VALID: 1"; else echo "WINDOW_VALID: 0"; fi
   echo "DISK_ARTIFACTS_TOTAL: $all_disk_artifacts"
   echo "APP_CRASH_TOTAL: $crash_total"
-  sort "$names" | uniq -c | sort -rn | head -10 | while read -r n app; do
-    [[ -n "$app" ]] && echo "APP_CRASH: $app count=$n"
-  done
+  sort "$names" | uniq -c | sort -rn | awk 'NR <= 10 && NF >= 2 { n=$1; $1=""; sub(/^ +/, ""); print "APP_CRASH: " $0 " count=" n }'
   echo "PANIC_WINDOW_COUNT: $panic_total"
   echo "OLDER_PANICS_ON_DISK: $older_panics"
   echo "OOM_EVENTS: $oom_total"
   echo "NONFATAL_FAULTS: $fault_total"
   echo "HANG_TOTAL: $(wc -l < "$hangs" | tr -d ' ')"
-  sort "$hangs" | uniq -c | sort -rn | head -10 | while read -r n app; do
-    [[ -n "$app" ]] && echo "HANG: $app count=$n"
-  done
+  sort "$hangs" | uniq -c | sort -rn | awk 'NR <= 10 && NF >= 2 { n=$1; $1=""; sub(/^ +/, ""); print "HANG: " $0 " count=" n }'
 }
 
 emit_findings() {
@@ -144,7 +141,7 @@ emit_findings() {
   fi
 
   local app_total line n app pwin older_p oom htotal
-  app_total=$(grep -oE '^APP_CRASH_TOTAL: [0-9]+' "$report_file" | grep -oE '[0-9]+$' | head -1 || true)
+  app_total=$(get_metric_int APP_CRASH_TOTAL "$report_file")
   if [[ "$app_total" =~ ^[0-9]+$ ]]; then
     if (( app_total == 0 )); then
       finding INFO crashes "no app crash reports in the last $SINCE"
@@ -160,20 +157,20 @@ emit_findings() {
     fi
   done < <(grep '^APP_CRASH: ' "$report_file" || true)
 
-  pwin=$(grep -oE '^PANIC_WINDOW_COUNT: [0-9]+' "$report_file" | grep -oE '[0-9]+$' | head -1 || true)
-  older_p=$(grep -oE '^OLDER_PANICS_ON_DISK: [0-9]+' "$report_file" | grep -oE '[0-9]+$' | head -1 || true)
+  pwin=$(get_metric_int PANIC_WINDOW_COUNT "$report_file")
+  older_p=$(get_metric_int OLDER_PANICS_ON_DISK "$report_file")
   if [[ "$pwin" =~ ^[0-9]+$ ]] && (( pwin > 0 )); then
     finding CRIT crashes "${pwin} kernel panic report(s) in the last ${SINCE}"
   elif [[ "$older_p" =~ ^[0-9]+$ ]] && (( older_p > 0 )); then
     finding INFO crashes "${older_p} older kernel panic report(s) on disk, none in the last ${SINCE}"
   fi
 
-  oom=$(grep -oE '^OOM_EVENTS: [0-9]+' "$report_file" | grep -oE '[0-9]+$' | head -1 || true)
+  oom=$(get_metric_int OOM_EVENTS "$report_file")
   if [[ "$oom" =~ ^[0-9]+$ ]] && (( oom > 0 )); then
     finding --suggest "investigate_cpu_memory(since=\"1h\")" WARN memory "${oom} memory-pressure kill report(s) (JetsamEvent files) in the last ${SINCE}"
   fi
 
-  htotal=$(grep -oE '^HANG_TOTAL: [0-9]+' "$report_file" | grep -oE '[0-9]+$' | head -1 || true)
+  htotal=$(get_metric_int HANG_TOTAL "$report_file")
   if [[ "$htotal" =~ ^[0-9]+$ ]] && (( htotal > 0 )); then
     finding INFO crashes "${htotal} app hang report(s) (Microstackshots) in the last ${SINCE}"
     while IFS= read -r line; do
@@ -186,7 +183,7 @@ emit_findings() {
   fi
 
   local faults
-  faults=$(grep -oE '^NONFATAL_FAULTS: [0-9]+' "$report_file" | grep -oE '[0-9]+$' | head -1 || true)
+  faults=$(get_metric_int NONFATAL_FAULTS "$report_file")
   if [[ "$faults" =~ ^[0-9]+$ ]] && (( faults > 0 )); then
     finding INFO crashes "${faults} non-fatal fault report(s) (ExcUserFault) in the last ${SINCE} — not counted as crashes"
   fi
@@ -214,15 +211,17 @@ init_report "mac-crashes" "macOS Crash / Panic Diagnostic Report" "Since: $SINCE
 
 set_log_time_args "$SINCE"
 
+# shellcheck disable=SC2016
 run "Recent user app crash reports (file listing)" \
-  bash -c "out=\$(find ~/Library/Logs/DiagnosticReports -maxdepth 1 \( -name '*.crash' -o -name '*.ips' \) -print 2>/dev/null | sort -r | head -20); echo \"\${out:-None found}\""
+  bash -c 'out=$(find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 1 -type f \( -name "*.crash" -o -name "*.ips" \) -exec stat -f "%m %N" {} + 2>/dev/null | sort -rn | awk "NR <= 20 { sub(/^[0-9]+ /, \"\"); print }"); echo "${out:-None found}"'
 
+# shellcheck disable=SC2016
 run "Recent system crash/panic reports" \
-  bash -c "out=\$(find /Library/Logs/DiagnosticReports -maxdepth 1 \( -name '*.panic' -o -name '*.crash' -o -name 'Kernel-*.ips' -o -name 'panic-*.ips' \) -print 2>/dev/null | sort -r | head -20); echo \"\${out:-None or no access}\""
+  bash -c 'out=$(find /Library/Logs/DiagnosticReports -maxdepth 1 -type f \( -name "*.panic" -o -name "*.crash" -o -name "Kernel-*.ips" -o -name "panic-*.ips" \) -exec stat -f "%m %N" {} + 2>/dev/null | sort -rn | awk "NR <= 20 { sub(/^[0-9]+ /, \"\"); print }"); echo "${out:-None or no access}"'
 
 # shellcheck disable=SC2016
 run "Most recent user crash reports (first 40 lines each)" \
-  bash -c 'files=$(find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 1 \( -name "*.crash" -o -name "*.ips" \) ! -name "ExcUserFault_*" ! -name "JetsamEvent-*" -print 2>/dev/null | sort -r | head -3); if [[ -z "$files" ]]; then echo "No recent crashes"; else while read -r f; do echo "--- $f ---"; head -40 "$f" | cut -c1-500; echo; done <<< "$files"; fi'
+  bash -c 'files=$(find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 1 -type f \( -name "*.crash" -o -name "*.ips" \) ! -name "ExcUserFault_*" ! -name "JetsamEvent-*" -exec stat -f "%m %N" {} + 2>/dev/null | sort -rn | awk "NR <= 3 { sub(/^[0-9]+ /, \"\"); print }"); if [[ -z "$files" ]]; then echo "No recent crashes"; else while IFS= read -r f; do echo "--- $f ---"; head -40 "$f" | cut -c1-500; echo; done <<< "$files"; fi'
 
 CUTOFF=$(since_epoch "$SINCE")
 TREND_OUT="$JOBS_DIR/trend.out"

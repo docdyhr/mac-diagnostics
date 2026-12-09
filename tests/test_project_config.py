@@ -28,7 +28,14 @@ def test_ruff_pin_matches_pre_commit_rev():
 def test_fastmcp_is_bounded_to_a_tested_major():
     deps = _pyproject()["project"]["dependencies"]
     fastmcp = next(d for d in deps if d.startswith("fastmcp"))
-    assert "<" in fastmcp, f"fastmcp needs an upper bound: {fastmcp}"
+    assert re.fullmatch(r"fastmcp>=3\.0,<5", fastmcp), (
+        f"fastmcp bound changed unexpectedly (verify major compatibility): {fastmcp}"
+    )
+
+
+def test_pre_commit_includes_shellcheck():
+    pre_commit = (ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8")
+    assert "id: shellcheck" in pre_commit
 
 
 def test_workflow_actions_are_pinned_to_commit_shas():

@@ -41,7 +41,7 @@ emit_findings() {
   fi
 
   local health_pct
-  health_pct=$(grep -oE '^MAX_CAPACITY_PCT: [0-9]+' "$report_file" | grep -oE '[0-9]+$' | head -1 || true)
+  health_pct=$(get_metric_int MAX_CAPACITY_PCT "$report_file")
   if [[ "$health_pct" =~ ^[0-9]+$ ]]; then
     if (( health_pct < 80 )); then
       finding WARN battery "maximum capacity is ${health_pct}% of design — battery is worn"
@@ -51,7 +51,7 @@ emit_findings() {
   fi
 
   local cycles
-  cycles=$(grep -oE '^CYCLE_COUNT: [0-9]+' "$report_file" | grep -oE '[0-9]+$' | head -1 || true)
+  cycles=$(get_metric_int CYCLE_COUNT "$report_file")
   if [[ "$cycles" =~ ^[0-9]+$ ]]; then
     if (( cycles > 800 )); then
       finding WARN battery "cycle count is ${cycles} — approaching the 1000-cycle design limit"
@@ -61,7 +61,7 @@ emit_findings() {
   fi
 
   local condition
-  condition=$(grep -oE '^BATTERY_CONDITION: .+' "$report_file" | head -1 | cut -d' ' -f2- || true)
+  condition=$(get_metric_val BATTERY_CONDITION "$report_file")
   if [[ -n "$condition" && "$condition" != "Normal" && "$condition" != "unknown" ]]; then
     finding WARN battery "battery condition: ${condition}"
   fi

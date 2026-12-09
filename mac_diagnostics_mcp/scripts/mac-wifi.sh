@@ -57,8 +57,8 @@ emit_findings() {
   fi
 
   local rssi noise snr
-  rssi=$(grep -oE '^RSSI_DBM: -?[0-9]+' "$report_file" | grep -oE '\-?[0-9]+$' | head -1 || true)
-  noise=$(grep -oE '^NOISE_DBM: -?[0-9]+' "$report_file" | grep -oE '\-?[0-9]+$' | head -1 || true)
+  rssi=$(get_metric_int RSSI_DBM "$report_file")
+  noise=$(get_metric_int NOISE_DBM "$report_file")
 
   if [[ "$rssi" =~ ^-?[0-9]+$ ]]; then
     if (( rssi >= -60 )); then

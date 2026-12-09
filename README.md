@@ -86,7 +86,7 @@ crash report takes well under a second.
 
 ## Tools
 
-The server exposes 18 tools. Each diagnostic tool returns `status`
+The server exposes 19 tools. Each diagnostic tool returns `status`
 (`ok`/`info`/`warn`/`crit`/`incomplete`/`error`), a machine-readable
 `findings` list, and the prose `report` (or pass `include_report: false` for
 low-token multi-tool sweeps). Check findings first; read the report for
@@ -104,6 +104,7 @@ against the previous run and adds a `delta` key
 | Tool | Description | Mutates? |
 |---|---|---|
 | `triage` | Map a symptom in plain language to an ordered tool plan | no |
+| `diagnostic_history` | Inspect stored multi-run baseline history for trend analysis | no |
 | `quick_health_check` | Fast 30-second overview | no |
 | `investigate_sleep` | Sleep blockers, wake reasons | no |
 | `investigate_cpu_memory` | CPU usage, memory pressure | no |
@@ -123,9 +124,10 @@ against the previous run and adds a `delta` key
 | `update_node_packages` | Apply npm/bun updates (dry-run by default) | **only with `apply=true`** |
 
 All read-only tools carry `readOnlyHint` annotations so clients can
-auto-approve them safely. `quick_health_check`, `investigate_network` and
-`check_software_updates` also set `openWorldHint` — they contact public
-hosts (ping, DNS, HTTPS, Apple's update catalog).
+auto-approve them safely. `quick_health_check`, `investigate_network`,
+`check_software_updates`, `inspect_node_packages`, and `update_node_packages`
+also set `openWorldHint` — they contact public hosts (ping, DNS, HTTPS,
+Apple's update catalog, or package registries).
 
 ### Mutation guard
 
@@ -278,7 +280,7 @@ publishing, no tokens).
 - Bash (system `/bin/bash` 3.2+ works out of the box; timeouts fall back to `/usr/bin/perl` when `timeout` is absent)
 - Standard macOS tools: `pmset`, `log`, `launchctl`, `system_profiler`, `ioreg`, `notifyutil`; `osascript` only for `--login-items`
 - `python3` (Command Line Tools or Homebrew) for parsing MCP client configs in `mac-mcp-servers.sh`; without it the script reports the gap instead of failing
-- Python ≥ 3.11 and `fastmcp` 3.x — MCP server only
+- Python ≥ 3.11 and `fastmcp` 3.x / 4.x — MCP server only
 
 Some commands return partial output depending on macOS privacy settings.
 

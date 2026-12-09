@@ -69,13 +69,13 @@ cleanup_diag_dirs() {
 # system commands or temp directories.
 check_findings_fixture() {
   if [[ -n "${MAC_DIAG_FINDINGS_FIXTURE:-}" ]]; then
-    local view
+    local view rc=0
     view=$(mktemp "${TMPDIR:-/tmp}/mac-diag-view.XXXXXX")
     findings_view "$MAC_DIAG_FINDINGS_FIXTURE" > "$view"
     section "Machine-readable findings"
-    emit_findings "$view"
+    emit_findings "$view" || rc=$?
     rm -f "$view"
-    exit 0
+    exit "$rc"
   fi
 }
 
@@ -337,4 +337,74 @@ detect_brew_prefix() {
   else
     echo "/opt/homebrew"
   fi
+}
+
+# Check whether python3 can run without popping an interactive CLT install dialog.
+# /usr/bin/python3 on macOS without Command Line Tools is a stub.
+python_usable() {
+  local py
+  py=$(command -v python3 2>/dev/null) || return 1
+  if [[ "$py" == /usr/bin/python3 ]] && ! xcode-select -p >/dev/null 2>&1; then
+    return 1
+  fi
+  return 0
+}
+
+# Run `npm outdated -g --json` with separate stdout/stderr so registry/offline
+# errors emit `NPM_OUTDATED_COUNT: unknown` instead of counting `npm error`
+# lines as outdated packages.
+check_npm_outdated() {
+  local npm_bin="$1" prefix="$2" secs="${3:-30}"
+  local out_file err_file rc=0
+  out_file=$(mktemp "${TMPDIR:-/tmp}/mac-diag-npm-out.XXXXXX")
+  err_file=$(mktemp "${TMPDIR:-/tmp}/mac-diag-npm-err.XXXXXX")
+  run_with_timeout "$secs" "$npm_bin" outdated -g --json --prefix "$prefix" >"$out_file" 2>"$err_file" || rc=$?
+
+  if (( rc == 124 || rc > 128 )); then
+    echo "npm outdated timed out or was interrupted (exit $rc)"
+    echo "NPM_OUTDATED_COUNT: unknown"
+  elif grep -q '"error"[[:space:]]*:' "$out_file" 2>/dev/null; then
+    head -20 "$out_file"
+    [[ -s "$err_file" ]] && head -10 "$err_file"
+    echo "NPM_OUTDATED_COUNT: unknown"
+  elif (( rc != 0 )) && [[ ! -s "$out_file" ]]; then
+    [[ -s "$err_file" ]] && head -20 "$err_file"
+    echo "NPM_OUTDATED_COUNT: unknown"
+  elif python_usable; then
+    python3 - "$out_file" << 'PYEOF' || echo "NPM_OUTDATED_COUNT: unknown"
+import json, sys
+try:
+    raw = open(sys.argv[1], encoding="utf-8").read().strip()
+    data = json.loads(raw) if raw else {}
+    if not isinstance(data, dict) or "error" in data:
+        print(raw[:1000])
+        print("NPM_OUTDATED_COUNT: unknown")
+        sys.exit(0)
+    if data:
+        print(f"{'Package':<35} {'Current':<14} {'Wanted':<14} {'Latest'}")
+        for pkg in sorted(data):
+            info = data[pkg] if isinstance(data[pkg], dict) else {}
+            print(
+                f"{pkg:<35} {str(info.get('current', '?')):<14} "
+                f"{str(info.get('wanted', '?')):<14} {info.get('latest', '?')}"
+            )
+    else:
+        print("All global npm packages are up to date.")
+    print(f"NPM_OUTDATED_COUNT: {len(data)}")
+except Exception as exc:
+    print(f"npm outdated JSON parse error: {exc}")
+    print("NPM_OUTDATED_COUNT: unknown")
+PYEOF
+  else
+    if [[ -s "$out_file" ]]; then
+      head -100 "$out_file"
+      local count
+      count=$(grep -c '"current"[[:space:]]*:' "$out_file" || true)
+      echo "NPM_OUTDATED_COUNT: $count"
+    else
+      echo "All global npm packages are up to date."
+      echo "NPM_OUTDATED_COUNT: 0"
+    fi
+  fi
+  rm -f "$out_file" "$err_file"
 }

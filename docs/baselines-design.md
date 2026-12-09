@@ -66,8 +66,7 @@ the state dir.
   "status": "warn",
   "findings": [
     {"severity": "WARN", "domain": "disk", "detail": "boot data volume is 92% full"}
-  ],
-  "metrics": {"disk_pct": 92}
+  ]
 }
 ```
 
@@ -77,9 +76,6 @@ the state dir.
   Comparisons only match runs with identical params — a 1h sleep window must
   not diff against a 24h window. If no param-identical run exists, fall back
   to the most recent run and set `"params_mismatch": true` in the delta.
-- `metrics`: optional small numeric map extracted from findings details
-  (first integer in the detail string), enabling "grew 8 GB" phrasing. Best
-  effort; absence is fine.
 
 ### Finding identity and the diff
 
