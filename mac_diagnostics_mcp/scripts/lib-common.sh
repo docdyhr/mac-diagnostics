@@ -221,7 +221,11 @@ init_report() {
       [[ -n "$extra" ]] && echo "$extra"
     done
     echo
-    sw_vers
+    if command -v sw_vers >/dev/null 2>&1; then
+      sw_vers
+    else
+      uname -sr
+    fi
   } > "$REPORT"
 }
 
@@ -344,7 +348,7 @@ detect_brew_prefix() {
 python_usable() {
   local py
   py=$(command -v python3 2>/dev/null) || return 1
-  if [[ "$py" == /usr/bin/python3 ]] && ! xcode-select -p >/dev/null 2>&1; then
+  if [[ "$(uname -s)" == "Darwin" && "$py" == /usr/bin/python3 ]] && ! xcode-select -p >/dev/null 2>&1; then
     return 1
   fi
   return 0

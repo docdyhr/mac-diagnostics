@@ -38,6 +38,9 @@ jobs:
           sudo apt-get install -y --no-install-recommends shellcheck
           shellcheck --shell=bash mac_diagnostics_mcp/scripts/*.sh
 
+      - name: pytest (linux parity with publish.yml)
+        run: pytest
+
   test:
     name: Test (macOS, Python ${{ matrix.python-version }})
     runs-on: macos-latest
