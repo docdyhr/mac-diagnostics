@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+- Raise the minimum `fastmcp` version from 3.0 to 3.4.10 (still `<5`) to exclude releases affected by GHSA-7xgj-8392-5q4r, GHSA-m8x7-r2rg-vh5g, GHSA-rww4-4w9c-7733 and GHSA-vv7q-7jx5-f767 (also published as PYSEC-2026-2475, PYSEC-2026-2476 and PYSEC-2026-338).
+- Require `joserfc>=1.7.6` alongside FastMCP 3.4.10 so its server extra cannot select releases affected by GHSA-9pg5-8c7x-5hfx, GHSA-gg9x-qcx2-xmrh, GHSA-jpxq-7h8p-2q76 and GHSA-w5r5-m38g-f9f9 (also published as PYSEC-2026-2528 and PYSEC-2026-2529).
+
 ## [0.8.0] — 2026-12-09
 
 Fixes and hardening from full-project reviews, plus multi-run baseline

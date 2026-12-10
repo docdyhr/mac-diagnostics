@@ -280,7 +280,7 @@ publishing, no tokens).
 - Bash (system `/bin/bash` 3.2+ works out of the box; timeouts fall back to `/usr/bin/perl` when `timeout` is absent)
 - Standard macOS tools: `pmset`, `log`, `launchctl`, `system_profiler`, `ioreg`, `notifyutil`; `osascript` only for `--login-items`
 - `python3` (Command Line Tools or Homebrew) for parsing MCP client configs in `mac-mcp-servers.sh`; without it the script reports the gap instead of failing
-- Python ≥ 3.11 and `fastmcp` 3.x / 4.x — MCP server only
+- Python ≥ 3.11 and `fastmcp>=3.4.10,<5` — MCP server only
 
 Some commands return partial output depending on macOS privacy settings.
 
