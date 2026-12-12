@@ -1,6 +1,6 @@
 # Product Requirements Document — mac-diagnostics
 
-Status: living document · Last updated: 2026-12-09
+Status: living document · Last updated: 2026-12-12
 Current shipped version: 0.8.0 (2026-12-09)
 
 ---
@@ -124,6 +124,7 @@ independently shippable; later items build on earlier ones).
 | 14 | Peripheral/USB health | Noisy output varies by machine; needs curation design |
 | 15 | Log-volume analysis | Conflicts with bounded-execution principle; needs sampling design |
 | 16 | Network security: DNS-tamper detection + third-party add-ons | ✅ **shipped 2026-11-26** (0.6.0) — extended `investigate_network` (cross-resolver DNS diff, stack-vs-dig, DHCP/manual/effective DNS, /etc/hosts, proxy/PAC, profiles, ARP, lsof attribution) + new `check_network_addons` (Little Snitch incl. Endpoint Security/BPF state, KnockKnock, dnscrypt-proxy; native vs third-party cleanly separated) |
+| 17 | Compliance mapping: CIS macOS / mSCP control references on findings, a `compliance_check(baseline)` tool with PASS / FAIL / NOT_ASSESSED coverage, and CIS MCP Server Benchmark checks in `list_mcp_servers` | Proposed 2026-12-12 — [design note](compliance-design.md). Three phases, each shippable alone: (1) `[ref:]` → structured `controls` from a pinned mSCP-generated data file (S); (3) MCP client-config checks (S–M); (2) `compliance_check` (M–L). No CIS text, no sudo, mSCP not a runtime dependency |
 
 ## 6. P0 specifications
 
@@ -254,3 +255,7 @@ full security audit.
    `pmset -g therm` (Intel `CPU_Speed_Limit`) with the
    `com.apple.system.thermalpressurelevel` notification (nominal → sleeping),
    which reports throttling on Apple Silicon; heavy or worse is a WARN.
+5. Compliance mapping (#17): which CIS macOS benchmark versions to carry,
+   whether `compliance_check` may execute mSCP check strings on MDM-enrolled
+   Macs, and whether CIS Level 2 ships with Level 1. See the open questions
+   in [compliance-design.md](compliance-design.md).
