@@ -237,11 +237,6 @@ def _cap_output_with_flag(out: str) -> tuple[str, bool]:
     return out, False
 
 
-def _cap_output(out: str) -> str:
-    """Bound output to MAX_OUTPUT_BYTES, marking the cut."""
-    return _cap_output_with_flag(out)[0]
-
-
 def run_diagnostic_structured(script_name: str, **kwargs) -> DiagnosticResult:
     """Run a diagnostic script and return structured output for agent consumers.
 

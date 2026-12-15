@@ -5,6 +5,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+- Removed unused internal code (dead-code sweep): the uncalled `runner._cap_output` helper; `_cap_output_with_flag` remains the single output cap.
+
 ### Documentation
 - **Compliance mapping design note** (`docs/compliance-design.md`, PRD item 17): how CIS macOS Benchmark IDs and NIST mSCP rules can be attached to findings, how a `compliance_check` tool reports PASS / FAIL / NOT_ASSESSED with honest coverage on unmanaged Macs, and which CIS MCP Server Benchmark recommendations `list_mcp_servers` can check. Proposed only; no behaviour change.
 
