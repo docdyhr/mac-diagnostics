@@ -29,7 +29,7 @@ dev = [
     "pytest>=8.0",
     # Exact pin: a ruff minor bump can widen the default rule set. Keep in
     # step with the ruff-pre-commit rev in .pre-commit-config.yaml.
-    "ruff==0.17.7",
+    "ruff==0.17.8",
 ]
 
 [project.scripts]
