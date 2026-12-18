@@ -1,3 +1,4 @@
+import importlib.metadata
 import os
 
 from fastmcp import FastMCP
@@ -11,8 +12,15 @@ from mac_diagnostics_mcp.runner import (
 from mac_diagnostics_mcp.state import HistoryResult, get_history
 from mac_diagnostics_mcp.triage import TriageResult, triage_plan
 
+try:
+    __version__ = importlib.metadata.version("mac-diagnostics-mcp")
+except importlib.metadata.PackageNotFoundError:  # running from an uninstalled checkout
+    __version__ = "0.0.0+unknown"
+
 mcp = FastMCP(
     "mac-diagnostics",
+    # Without this FastMCP reports its own version as serverInfo.version.
+    version=__version__,
     instructions=(
         "Run macOS diagnostic scripts. Each tool returns a structured result: "
         "check `status` and `findings` first (deterministic, machine-readable); "
