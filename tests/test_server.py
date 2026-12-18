@@ -1,9 +1,11 @@
 """Interface tests for the MCP server: tools, annotations, prompts, guard."""
 
 import asyncio
+import importlib.metadata
 import re
 from pathlib import Path
 
+import fastmcp
 from fastmcp import Client
 
 from mac_diagnostics_mcp.runner import SCRIPTS_DIR
@@ -39,6 +41,22 @@ def run(coro_factory):
             return await coro_factory(client)
 
     return asyncio.run(_main())
+
+
+def test_server_info_reports_package_version():
+    # Regression: without an explicit version FastMCP reports its own
+    # (serverInfo.version was "4.2.10" for the 0.8.1 release).
+    async def body(client):
+        # FastMCP 4 negotiates server/discover (no InitializeResult) and
+        # exposes era-neutral `server_info`; older 3.x only has the handshake.
+        info = getattr(client, "server_info", None)
+        if info is None:
+            info = client.initialize_result.serverInfo
+        return info.version
+
+    reported = run(body)
+    assert reported == importlib.metadata.version("mac-diagnostics-mcp")
+    assert reported != fastmcp.__version__
 
 
 def test_all_tools_registered():

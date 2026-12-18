@@ -5,6 +5,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- The MCP server now reports the package version as `serverInfo.version`. It passed no version to FastMCP, so clients saw FastMCP's own version instead (an 0.8.1 install with FastMCP 4.2.10 reported `4.2.10`).
+
 ## [0.8.1] — 2026-12-18
 
 Security release: raises the FastMCP and joserfc dependency floors past
