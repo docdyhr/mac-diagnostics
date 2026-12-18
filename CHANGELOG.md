@@ -5,6 +5,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.8.1] — 2026-12-18
+
+Security release: raises the FastMCP and joserfc dependency floors past
+known advisories. No tool, finding or report behaviour changes.
+
 ### Changed
 - Removed unused internal code (dead-code sweep): the uncalled `runner._cap_output` helper; `_cap_output_with_flag` remains the single output cap.
 - Dependencies: dev `ruff==0.17.8` (was 0.17.6), with the pre-commit `ruff-pre-commit` rev moved to `v0.17.8` in step.
@@ -567,7 +572,8 @@ disappear after upgrading — the new values are the correct ones.
   240 s timeout and 500 KB output cap.
 - Top-level `mac-sleep-investigate.sh` for backwards-compatible invocation.
 
-[Unreleased]: https://github.com/docdyhr/mac-diagnostics/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/docdyhr/mac-diagnostics/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/docdyhr/mac-diagnostics/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/docdyhr/mac-diagnostics/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/docdyhr/mac-diagnostics/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/docdyhr/mac-diagnostics/compare/v0.6.0...v0.6.1
