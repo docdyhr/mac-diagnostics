@@ -172,9 +172,11 @@ THERMAL_STATE_CMD='pmset -g therm 2>&1; lvl=$(notifyutil -g com.apple.system.the
 # The two drift apart when the iCloud update stalls, so report both — the
 # legacy version alone reads as up to date while XProtect scans with older
 # rules. Output: XPROTECT_ACTIVE_VERSION / XPROTECT_LEGACY_VERSION markers
-# (a number, or "unknown"; active is "unknown" before macOS 15).
+# (a number, or "unknown"; active is "unknown" before macOS 15). The legacy
+# read comes first so its line survives an `xprotect` that hangs until the
+# run timeout; `--json` is tried before the "Version: N" text form.
 # shellcheck disable=SC2016,SC2034  # used by the sourcing scripts
-XPROTECT_VERSIONS_CMD='a=$(xprotect version --json 2>/dev/null | grep -oE "\"xprotect_bundle_version\" *: *\"[0-9]+\"" | grep -oE "[0-9]+\"$" | tr -d "\"" | head -1 || true); echo "XPROTECT_ACTIVE_VERSION: ${a:-unknown}"; l=$(defaults read /Library/Apple/System/Library/CoreServices/XProtect.bundle/Contents/Info CFBundleShortVersionString 2>/dev/null || true); [[ "$l" =~ ^[0-9]+$ ]] || l=unknown; echo "XPROTECT_LEGACY_VERSION: $l"'
+XPROTECT_VERSIONS_CMD='l=$(defaults read /Library/Apple/System/Library/CoreServices/XProtect.bundle/Contents/Info CFBundleShortVersionString 2>/dev/null || true); [[ "$l" =~ ^[0-9]+$ ]] || l=unknown; echo "XPROTECT_LEGACY_VERSION: $l"; a=$(xprotect version --json 2>/dev/null | grep -oE "\"xprotect_bundle_version\" *: *\"?[0-9]+" | grep -oE "[0-9]+$" | head -1 || true); [[ -n "$a" ]] || a=$(xprotect version 2>/dev/null | grep -oE "Version: [0-9]+" | grep -oE "[0-9]+$" | head -1 || true); [[ "$a" =~ ^[0-9]+$ ]] || a=unknown; echo "XPROTECT_ACTIVE_VERSION: $a"'
 
 # Processes that commonly keep a Mac awake. Prints pid/cpu/mem and the
 # executable name only (`comm`), never the full argv: command lines often

@@ -706,9 +706,17 @@ emit_findings() {
   probes=$(get_metric_val MAIL_PROBES "$report_file")
   if [[ "$checked" == "0" ]]; then
     if [[ -z "$hosts" || "$hosts" == "none" ]]; then
-      finding --suggest "investigate_mail(hosts)" WARN mail "no mail server was checked in this run: the Mail logs named no servers and none were passed — pass hosts (host or host:port) to probe the servers Mail uses"
+      if [[ "$probes" == "off" ]]; then
+        finding --suggest "investigate_mail(hosts, probe=true)" WARN mail "no mail server was checked in this run: no hosts were passed, none came from the Mail logs, and probes were off — pass hosts (host or host:port) with probe=true to probe the servers Mail uses"
+      else
+        finding --suggest "investigate_mail(hosts)" WARN mail "no mail server was checked in this run: no hosts were passed and none came from the Mail logs — pass hosts (host or host:port) to probe the servers Mail uses"
+      fi
     elif [[ "$probes" == "off" ]]; then
-      finding --suggest "investigate_mail(probe=true)" WARN mail "no mail server was checked in this run: probes were off and the logs held no connection attempt for the selected hosts — run with probe=true"
+      if grep -q '^MAIL_LOG_PARSE: failed' "$report_file"; then
+        finding --suggest "investigate_mail(probe=true)" WARN mail "no mail server was checked in this run: the logs could not be analysed and probes were off — run with probe=true"
+      else
+        finding --suggest "investigate_mail(probe=true)" WARN mail "no mail server was checked in this run: probes were off and the logs held no connection attempt for the selected hosts — run with probe=true"
+      fi
     else
       finding WARN mail "no mail server was checked in this run: the probes returned no result (they may have hit their time limit) — the report has the details"
     fi

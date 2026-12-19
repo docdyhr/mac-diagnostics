@@ -988,17 +988,29 @@ def test_xprotect_falls_back_to_the_legacy_bundle_before_macos_15(script, tmp_pa
     assert not [d for d in _details(findings, "WARN") if "XProtect is scanning" in d]
 
 
-def _xprotect_versions(tmp_path: Path, xprotect_out: str | None, legacy: str) -> str:
-    """Run XPROTECT_VERSIONS_CMD with stub `xprotect` and `defaults` commands."""
+def _xprotect_versions(
+    tmp_path: Path, json_out: str | None, text_out: str | None, legacy: str
+) -> dict:
+    """Run XPROTECT_VERSIONS_CMD with stub `xprotect` and `defaults` commands.
+
+    The `xprotect` stub shadows /usr/bin/xprotect and answers only the exact
+    calls the command is meant to make: `version --json`, then `version`.
+    None for an output means that call fails with no output (a macOS without
+    `--json`, or without the command at all).
+    """
     bindir = tmp_path / "bin"
     bindir.mkdir()
-    # The stub shadows /usr/bin/xprotect; None stands for a macOS without it
-    # (command not found: no output, exit 127).
+
+    def answer(out: str | None) -> str:
+        return "exit 64" if out is None else f"printf '%s\\n' '{out}'"
+
     stub = bindir / "xprotect"
-    if xprotect_out is None:
-        stub.write_text("#!/bin/bash\nexit 127\n")
-    else:
-        stub.write_text(f"#!/bin/bash\nprintf '%s\\n' '{xprotect_out}'\n")
+    stub.write_text(
+        "#!/bin/bash\n"
+        f'if [[ "$*" == "version --json" ]]; then {answer(json_out)}\n'
+        f'elif [[ "$*" == "version" ]]; then {answer(text_out)}\n'
+        "else exit 2; fi\n"
+    )
     stub.chmod(0o755)
     stub = bindir / "defaults"
     stub.write_text(f"#!/bin/bash\nprintf '%s\\n' '{legacy}'\n")
@@ -1008,26 +1020,47 @@ def _xprotect_versions(tmp_path: Path, xprotect_out: str | None, legacy: str) ->
         'PATH="$P" bash -c "$XPROTECT_VERSIONS_CMD"', env={**os.environ, "P": path}
     )
     assert res.returncode == 0, res.stderr
-    return res.stdout
+    pairs = (line.split(": ", 1) for line in res.stdout.splitlines())
+    return dict(pairs)
 
 
-def test_xprotect_versions_cmd_reads_both_copies(tmp_path):
-    out = _xprotect_versions(
-        tmp_path,
-        '{"xprotect_bundle_version":"5377","xprotect_bundle_install_date":"2026-11-21T18:31:11Z"}',
-        "5380",
-    )
-    assert out.splitlines() == [
-        "XPROTECT_ACTIVE_VERSION: 5377",
-        "XPROTECT_LEGACY_VERSION: 5380",
-    ]
+@pytest.mark.parametrize(
+    "json_out",
+    [
+        '{"xprotect_bundle_version":"5377","xprotect_bundle_install_date":'
+        '"2026-11-21T18:31:11Z"}',
+        '{ "xprotect_bundle_install_date" : "2026-11-21T18:31:11Z", '
+        '"xprotect_bundle_version" : "5377" }',
+        '{"xprotect_bundle_version": 5377}',
+    ],
+    ids=["real-output", "spaced-reordered", "unquoted-number"],
+)
+def test_xprotect_versions_cmd_reads_both_copies(tmp_path, json_out):
+    out = _xprotect_versions(tmp_path, json_out, None, "5380")
+    assert out == {"XPROTECT_ACTIVE_VERSION": "5377", "XPROTECT_LEGACY_VERSION": "5380"}
+
+
+def test_xprotect_versions_cmd_falls_back_to_the_text_form(tmp_path):
+    text = "Version: 5377 Installed: 2026-11-21 18:31:11 +0000"
+    out = _xprotect_versions(tmp_path, None, text, "5380")
+    assert out["XPROTECT_ACTIVE_VERSION"] == "5377"
 
 
 def test_xprotect_versions_cmd_without_the_xprotect_command(tmp_path):
-    out = _xprotect_versions(tmp_path, None, "garbage; rm -rf /")
-    assert out.splitlines() == [
-        "XPROTECT_ACTIVE_VERSION: unknown",
-        "XPROTECT_LEGACY_VERSION: unknown",
+    out = _xprotect_versions(tmp_path, None, None, "garbage; rm -rf /")
+    assert out == {
+        "XPROTECT_ACTIVE_VERSION": "unknown",
+        "XPROTECT_LEGACY_VERSION": "unknown",
+    }
+
+
+@pytest.mark.parametrize("script", XPROTECT_SCRIPTS)
+def test_xprotect_unreadable_is_reported_not_silent(script, tmp_path):
+    report = "XPROTECT_LEGACY_VERSION: unknown\nXPROTECT_ACTIVE_VERSION: unknown\n"
+    findings = _fixture_findings(script, report, tmp_path)
+    infos = [d for d in _details(findings, "INFO") if "XProtect definitions" in d]
+    assert infos == [
+        "XProtect definitions version: unknown (neither copy could be read)"
     ]
 
 

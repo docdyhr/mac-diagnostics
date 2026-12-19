@@ -310,8 +310,9 @@ def investigate_mail(
     content is never returned — only host names, ports, timestamps, counts
     and reply codes; the logs themselves hold credentials and mail. Without
     logs an INFO finding explains how to turn Connection Doctor logging on,
-    and a run that checked no server at all (no logs, no hosts, or probes
-    off) ends in a WARN saying so — pass hosts to probe servers directly.
+    and a run that checked no server at all (no hosts to probe, or probes
+    off with no log entry for the hosts) ends in a WARN saying so and how
+    to fix it — pass hosts to probe servers directly.
     The default log folder is inside Mail's app container, so the first call
     can raise a macOS privacy prompt. Probes run as nc/openssl: a per-app
     filter in alert mode may prompt for them, and with Little Snitch or LuLu

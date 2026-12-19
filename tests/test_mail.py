@@ -948,10 +948,12 @@ class TestNothingChecked:
             log_dir.chmod(0o755)
         assert "MAIL_LOG_STATE: unreadable" in out
         assert any("could not read" in d for d in _details(findings, "INFO"))
+        # _log_findings runs with --no-probe: hosts alone would still probe
+        # nothing, so the way out names both.
         (warn,) = self._nothing(findings)
-        assert "pass hosts" in warn
+        assert "pass hosts" in warn and "probe=true" in warn
         hints = [f.get("suggestion") for f in findings if self.NOTHING in f["detail"]]
-        assert hints == ["investigate_mail(hosts)"]
+        assert hints == ["investigate_mail(hosts, probe=true)"]
 
     def test_missing_logs_and_no_hosts_with_probes_on(self, tmp_path):
         # probe=true is the default; with no hosts the probes have no target.
@@ -959,8 +961,11 @@ class TestNothingChecked:
         assert res.returncode == 0, res.stderr
         assert "MAIL_PROBES: on" in res.stdout and "MAIL_HOSTS: none" in res.stdout
         assert "MAIL_PROBE|" not in res.stdout
-        (warn,) = self._nothing(extract_findings(res.stdout))
-        assert "pass hosts" in warn
+        findings = extract_findings(res.stdout)
+        (warn,) = self._nothing(findings)
+        assert "pass hosts" in warn and "probe=true" not in warn
+        hints = [f.get("suggestion") for f in findings if self.NOTHING in f["detail"]]
+        assert hints == ["investigate_mail(hosts)"]
 
     def test_hosts_with_probes_off_and_no_log_events(self, tmp_path):
         findings = _fixture_findings(
@@ -970,6 +975,24 @@ class TestNothingChecked:
         )
         (warn,) = self._nothing(findings)
         assert "probe=true" in warn
+
+    def test_unanalysed_logs_with_probes_off_say_so(self, tmp_path):
+        # The logs were never analysed, so "they held no attempt" would be false.
+        findings = _fixture_findings(
+            "mac-mail.sh",
+            "\n".join(
+                [
+                    "MAIL_LOG_STATE: ok",
+                    "MAIL_LOG_PARSE: failed (exit 124)",
+                    "MAIL_HOSTS: imap.example.com",
+                    "MAIL_PROBES: off",
+                ]
+            ),
+            tmp_path,
+        )
+        (warn,) = self._nothing(findings)
+        assert "could not be analysed" in warn
+        assert "held no connection attempt" not in warn
 
     def test_control_probe_alone_checks_no_mail_server(self, tmp_path):
         findings = _fixture_findings(

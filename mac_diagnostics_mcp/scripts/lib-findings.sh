@@ -200,7 +200,10 @@ emit_xprotect_findings() {
       _finding_maybe_suggest "$suggest" WARN security "XProtect is scanning with definitions ${active}, older than the ${legacy} that Software Update installed in the legacy bundle — its iCloud update has not caught up; the legacy copy is only used when the active one is missing"
     fi
   elif [[ "$legacy" =~ ^[0-9]+$ ]]; then
-    finding INFO security "XProtect definitions version: ${legacy} (legacy bundle; the active copy could not be read — before macOS 15 the legacy bundle is the one in use)"
+    finding INFO security "XProtect definitions version: ${legacy} (legacy bundle; the active copy could not be read, so this may not be what XProtect scans with)"
+  elif grep -qE '^XPROTECT_(ACTIVE|LEGACY)_VERSION: ' "$report_file"; then
+    # The check ran but read neither copy: say so rather than go quiet.
+    finding INFO security "XProtect definitions version: unknown (neither copy could be read)"
   fi
   return 0
 }
