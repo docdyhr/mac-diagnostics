@@ -13,6 +13,7 @@ Fixtures under tests/fixtures/:
   successful session with the credential replaced by a fake one.
 """
 
+import base64
 import os
 import shutil
 import subprocess
@@ -35,8 +36,15 @@ SYSEXT_SAMPLE = FIXTURES / "systemextensionsctl-stuck-uninstall.txt"
 MAIL = SCRIPTS_DIR / "mac-mail.sh"
 LIBS = f'source "{SCRIPTS_DIR}/lib-findings.sh"\nsource "{SCRIPTS_DIR}/lib-common.sh"\n'
 
-# Fake credential in the SMTP fixture (base64 of a fake user and password).
-FIXTURE_SECRET = "AGZpeHR1cmUtdXNlckBleGFtcGxl"
+
+def _b64(raw: bytes) -> str:
+    """Fake credentials are built here, not written out: a literal base64
+    blob reads as a leaked secret to scanners (and to people)."""
+    return base64.b64encode(raw).decode("ascii")
+
+
+# Start of the fake credential in the SMTP fixture (a fake user name).
+FIXTURE_SECRET = _b64(b"\x00fixture-user@example")
 
 
 def _bash(snippet: str) -> subprocess.CompletedProcess:
@@ -324,10 +332,10 @@ class TestMailLogs:
     def test_no_log_content_or_credential_is_ever_returned(self, tmp_path):
         # Everything a Connection Doctor log can leak, in one session.
         secrets = {
-            "oauth": "bjphPXVzZXJAZXhhbXBsZS5jb20sAWF1dGg9QmVhcmVyIHlhMjkuU0VDUkVU",
+            "oauth": _b64(b"n:a=user@example.com,\x01auth=Bearer ya29.SECRET"),
             "bearer": "ya29.A0AfH6SMBx-SECRET-TOKEN-VALUE",
-            "challenge": "PDE4OTYuNjk3MTcwOTUyQHBvc3RvZmZpY2UuZXhhbXBsZT4=",
-            "response": "dXNlckBleGFtcGxlLmNvbSBiOTEzYTYwMmM3ZWRhN2E0OTViNGU2ZQ==",
+            "challenge": _b64(b"<1896.697170952@postoffice.example>"),
+            "response": _b64(b"user@example.com b913a602c7eda7a495b4e6e"),
             "password": "hunter2-Secret-Passw0rd",
             "user": "private.person@example.org",
             "subject": "Subject: Confidential merger terms",
