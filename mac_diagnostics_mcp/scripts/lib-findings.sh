@@ -182,6 +182,29 @@ _persistence_items() {
   done < <(grep "^ITEM_STATUS|.*|${status}\$" "$report_file" | head -5)
 }
 
+# XProtect definition versions (XPROTECT_ACTIVE_VERSION / _LEGACY_VERSION
+# markers from XPROTECT_VERSIONS_CMD in lib-common.sh), shared by
+# mac-security.sh and mac-software-update.sh. The active copy is what
+# XProtect scans with; the legacy bundle only stands in when there is none.
+# A legacy bundle newer than the active copy means the iCloud update is
+# behind what softwareupdate already delivered.
+# Usage: emit_xprotect_findings <report> [suggest]
+emit_xprotect_findings() {
+  local report_file="$1" suggest="${2:-}"
+  local active legacy
+  active=$(get_metric_int XPROTECT_ACTIVE_VERSION "$report_file")
+  legacy=$(get_metric_int XPROTECT_LEGACY_VERSION "$report_file")
+  if [[ "$active" =~ ^[0-9]+$ ]]; then
+    finding INFO security "XProtect definitions version: ${active} (the active copy XProtect scans with)"
+    if [[ "$legacy" =~ ^[0-9]+$ ]] && (( legacy > active )); then
+      _finding_maybe_suggest "$suggest" WARN security "XProtect is scanning with definitions ${active}, older than the ${legacy} that Software Update installed in the legacy bundle — its iCloud update has not caught up; the legacy copy is only used when the active one is missing"
+    fi
+  elif [[ "$legacy" =~ ^[0-9]+$ ]]; then
+    finding INFO security "XProtect definitions version: ${legacy} (legacy bundle; the active copy could not be read — before macOS 15 the legacy bundle is the one in use)"
+  fi
+  return 0
+}
+
 # Stuck system extensions (SYSEXT_PENDING / SYSEXT_DUP / UPTIME_DAYS markers
 # from sysext_markers in lib-common.sh), shared by mac-network-addons.sh and
 # mac-mail.sh. An uninstall that waits for a reboot only completes when the

@@ -305,7 +305,10 @@ class TestMailLogs:
         for name in ("evil.example.com", "gmail", "yahoo"):
             assert name not in out
         findings = extract_findings(res.stdout)
-        assert [f["severity"] for f in findings] == ["INFO"]
+        # No real log and no hosts: only the "no logs" advice, plus the WARN
+        # that nothing was checked (neither names a forged host, see above).
+        assert [f["severity"] for f in findings] == ["INFO", "WARN"]
+        assert "no mail server was checked" in findings[1]["detail"]
 
     def test_live_session_outranks_a_later_abandoned_attempt(self, tmp_path):
         # Mail keeps several connections per account: one that never
@@ -481,10 +484,14 @@ class TestMailLogs:
         if make_dir:
             log_dir.mkdir()
         findings, _out = _log_findings(log_dir)
-        assert [f["severity"] for f in findings] == ["INFO"]
-        detail = findings[0]["detail"]
+        infos = _details(findings, "INFO")
+        assert len(infos) == 1
+        detail = infos[0]
         assert "no Mail connection logs" in detail
         assert "Connection Doctor" in detail and "Log Connection Activity" in detail
+        # No logs and no hosts: nothing was checked, and the run says so.
+        assert [f["severity"] for f in findings] == ["INFO", "WARN"]
+        assert "no mail server was checked" in _details(findings, "WARN", "mail")[0]
 
     def test_script_never_touches_mail_settings_or_the_accounts_database(self):
         source = MAIL.read_text(encoding="utf-8")
@@ -910,3 +917,85 @@ def test_host_and_log_dir_validation():
     for bad in ("", "  ", "/tmp/a\n--out /etc"):
         with pytest.raises(ValueError, match="Invalid log_dir"):
             validate_log_dir(bad)
+
+
+# --- A run that checked nothing -----------------------------------------------
+
+
+class TestNothingChecked:
+    """A run that tested no mail server says so (2026-12-19 live run).
+
+    With Mail's log folder behind a privacy prompt and no hosts passed, the
+    tool probed nothing and returned one INFO "could not read" finding: a
+    status of "info" that read as a pass. Every way of checking nothing now
+    ends in a WARN that names the way out.
+    """
+
+    NOTHING = "no mail server was checked"
+
+    def _nothing(self, findings):
+        return [d for d in _details(findings, "WARN", "mail") if self.NOTHING in d]
+
+    def test_unreadable_logs_and_no_hosts(self, tmp_path):
+        log_dir = tmp_path / "Mail"
+        log_dir.mkdir()
+        log_dir.chmod(0)
+        try:
+            if os.access(log_dir, os.R_OK):
+                pytest.skip("running as root: a mode-000 folder stays readable")
+            findings, out = _log_findings(log_dir)
+        finally:
+            log_dir.chmod(0o755)
+        assert "MAIL_LOG_STATE: unreadable" in out
+        assert any("could not read" in d for d in _details(findings, "INFO"))
+        (warn,) = self._nothing(findings)
+        assert "pass hosts" in warn
+        hints = [f.get("suggestion") for f in findings if self.NOTHING in f["detail"]]
+        assert hints == ["investigate_mail(hosts)"]
+
+    def test_missing_logs_and_no_hosts_with_probes_on(self, tmp_path):
+        # probe=true is the default; with no hosts the probes have no target.
+        res = _run_mail("--log-dir", str(tmp_path / "absent"))
+        assert res.returncode == 0, res.stderr
+        assert "MAIL_PROBES: on" in res.stdout and "MAIL_HOSTS: none" in res.stdout
+        assert "MAIL_PROBE|" not in res.stdout
+        (warn,) = self._nothing(extract_findings(res.stdout))
+        assert "pass hosts" in warn
+
+    def test_hosts_with_probes_off_and_no_log_events(self, tmp_path):
+        findings = _fixture_findings(
+            "mac-mail.sh",
+            "MAIL_LOG_STATE: empty\nMAIL_HOSTS: imap.example.com\nMAIL_PROBES: off\n",
+            tmp_path,
+        )
+        (warn,) = self._nothing(findings)
+        assert "probe=true" in warn
+
+    def test_control_probe_alone_checks_no_mail_server(self, tmp_path):
+        findings = _fixture_findings(
+            "mac-mail.sh",
+            "\n".join(
+                [
+                    "MAIL_LOG_STATE: empty",
+                    "MAIL_HOSTS: imap.example.com",
+                    "MAIL_PROBES: on",
+                    "MAIL_PROBE|control|443|open",
+                ]
+            ),
+            tmp_path,
+        )
+        (warn,) = self._nothing(findings)
+        assert "probes returned no result" in warn
+
+    @pytest.mark.parametrize(
+        "line",
+        ["MAIL_PROBE|imap.example.com|993|open", "MAIL_LOG|imap.example.com|993|ok|"],
+    )
+    def test_one_server_result_is_enough(self, tmp_path, line):
+        findings = _fixture_findings(
+            "mac-mail.sh",
+            "MAIL_LOG_STATE: ok\nMAIL_HOSTS: imap.example.com\n"
+            f"MAIL_PROBES: on\n{line}\n",
+            tmp_path,
+        )
+        assert not self._nothing(findings)

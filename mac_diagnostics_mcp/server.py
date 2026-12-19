@@ -309,7 +309,9 @@ def investigate_mail(
     Read-only: it never enables logging or changes Mail settings. Log
     content is never returned — only host names, ports, timestamps, counts
     and reply codes; the logs themselves hold credentials and mail. Without
-    logs an INFO finding explains how to turn Connection Doctor logging on.
+    logs an INFO finding explains how to turn Connection Doctor logging on,
+    and a run that checked no server at all (no logs, no hosts, or probes
+    off) ends in a WARN saying so — pass hosts to probe servers directly.
     The default log folder is inside Mail's app container, so the first call
     can raise a macOS privacy prompt. Probes run as nc/openssl: a per-app
     filter in alert mode may prompt for them, and with Little Snitch or LuLu
@@ -423,7 +425,9 @@ def security_audit(
 ) -> DiagnosticResult:
     """Audit macOS security posture — read-only snapshot of built-in controls.
 
-    Checks FileVault, SIP, Gatekeeper, XProtect version, application firewall
+    Checks FileVault, SIP, Gatekeeper, XProtect version (the active copy
+    XProtect scans with; WARN when Software Update's legacy bundle is
+    newer, i.e. the iCloud update is stuck), application firewall
     (state/stealth), sharing services via system-wide listening TCP ports (SSH,
     VNC, ARD, SMB, AFP, plus wildcard listeners), account hygiene (automatic
     login, guest account, screensaver password, admin users), and spot-checks
@@ -522,7 +526,8 @@ def check_software_updates(
     servers) plus instant reads of automatic-update preferences and XProtect
     definition age. Pending updates with Security/Safari in the label are
     CRIT, other pending updates WARN. Also warns when automatic checking or
-    critical-update installation is disabled, or XProtect is >14 days old.
+    critical-update installation is disabled, XProtect is >14 days old, or
+    the active XProtect copy is older than Software Update's legacy bundle.
     Never installs anything.
 
     Args:

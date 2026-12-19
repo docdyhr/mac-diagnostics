@@ -697,6 +697,23 @@ emit_findings() {
     finding INFO mail "${files:-0} Mail connection log file(s) read, but none held a connection attempt for the selected hosts"
   fi
 
+  # A run that checked no server must say so: with only INFO findings about
+  # the logs it reads as a pass. Server results are MAIL_LOG events and
+  # MAIL_PROBE lines for a host (the control probe tests no mail server).
+  local checked hosts probes
+  checked=$(awk -F'|' '($1 == "MAIL_LOG" || $1 == "MAIL_PROBE") && $2 != "control" { n++ } END { print n + 0 }' "$report_file")
+  hosts=$(get_metric_val MAIL_HOSTS "$report_file")
+  probes=$(get_metric_val MAIL_PROBES "$report_file")
+  if [[ "$checked" == "0" ]]; then
+    if [[ -z "$hosts" || "$hosts" == "none" ]]; then
+      finding --suggest "investigate_mail(hosts)" WARN mail "no mail server was checked in this run: the Mail logs named no servers and none were passed — pass hosts (host or host:port) to probe the servers Mail uses"
+    elif [[ "$probes" == "off" ]]; then
+      finding --suggest "investigate_mail(probe=true)" WARN mail "no mail server was checked in this run: probes were off and the logs held no connection attempt for the selected hosts — run with probe=true"
+    else
+      finding WARN mail "no mail server was checked in this run: the probes returned no result (they may have hit their time limit) — the report has the details"
+    fi
+  fi
+
   # Who could be in the way — only worth the noise when something fails.
   if (( failing == 1 )); then
     local ls lulu vpn proxy suspects=0
@@ -956,6 +973,7 @@ LOG_STATE=ok
   else
     echo "MAIL_HOSTS: none"
   fi
+  echo "MAIL_PROBES: $([[ "$PROBE" -eq 1 ]] && echo on || echo off)"
 } > "$LOG_SECTION"
 append_job_section "Mail connection logs (Connection Doctor)" \
   "parse $LOG_DIR_DISPLAY/*.txt (host, port, status, counts only: no log content is printed)" "$LOG_SECTION"

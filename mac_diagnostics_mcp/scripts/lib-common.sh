@@ -165,6 +165,17 @@ relative_to_timestamp() {
 # shellcheck disable=SC2016,SC2034  # used by the sourcing scripts
 THERMAL_STATE_CMD='pmset -g therm 2>&1; lvl=$(notifyutil -g com.apple.system.thermalpressurelevel 2>/dev/null | awk "{print \$2}"); case "$lvl" in 0) n=nominal ;; 1) n=moderate ;; 2) n=heavy ;; 3) n=trapping ;; 4) n=sleeping ;; *) n=unknown ;; esac; echo "THERMAL_PRESSURE: $n"'
 
+# XProtect keeps two copies of its definitions on macOS 15+. The active one
+# lives in /private/var/protected/xprotect, is updated over iCloud, and is the
+# one `xprotect version` reports; the legacy bundle in /Library/Apple is
+# updated by softwareupdate and only read when the active copy is missing.
+# The two drift apart when the iCloud update stalls, so report both — the
+# legacy version alone reads as up to date while XProtect scans with older
+# rules. Output: XPROTECT_ACTIVE_VERSION / XPROTECT_LEGACY_VERSION markers
+# (a number, or "unknown"; active is "unknown" before macOS 15).
+# shellcheck disable=SC2016,SC2034  # used by the sourcing scripts
+XPROTECT_VERSIONS_CMD='a=$(xprotect version --json 2>/dev/null | grep -oE "\"xprotect_bundle_version\" *: *\"[0-9]+\"" | grep -oE "[0-9]+\"$" | tr -d "\"" | head -1 || true); echo "XPROTECT_ACTIVE_VERSION: ${a:-unknown}"; l=$(defaults read /Library/Apple/System/Library/CoreServices/XProtect.bundle/Contents/Info CFBundleShortVersionString 2>/dev/null || true); [[ "$l" =~ ^[0-9]+$ ]] || l=unknown; echo "XPROTECT_LEGACY_VERSION: $l"'
+
 # Processes that commonly keep a Mac awake. Prints pid/cpu/mem and the
 # executable name only (`comm`), never the full argv: command lines often
 # carry API keys and tokens, and this text goes straight to the MCP client.
