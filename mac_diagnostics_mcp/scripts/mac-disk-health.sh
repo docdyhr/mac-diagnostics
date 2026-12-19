@@ -64,7 +64,9 @@ emit_findings() {
   fi
 
   if grep -q '^TM_DESTINATION: none' "$report_file"; then
-    finding --suggest "backup_audit" WARN backup "no Time Machine destination configured — data is not being backed up"
+    finding --suggest "backup_audit" WARN backup "no Time Machine destination configured — Time Machine backups cannot run; other backup methods were not assessed"
+  elif grep -q '^TM_DESTINATION: unknown' "$report_file"; then
+    finding --suggest "backup_audit" WARN backup "Time Machine destination configuration could not be determined"
   fi
 }
 
@@ -111,10 +113,21 @@ run "Storage volumes overview" \
 run "Time Machine status" \
   tmutil status
 
-# tmutil exits 0 even with no destination, so emit an explicit marker.
+# tmutil can exit 0 even with no destination, so distinguish an explicit
+# no-configuration answer from unreadable state.
 # shellcheck disable=SC2016
 run "Time Machine destinations" \
-  bash -c 'out=$(tmutil destinationinfo 2>&1 || true); echo "$out"; if printf "%s\n" "$out" | grep -qE "^(Name|Mount Point)[[:space:]]*:"; then echo "TM_DESTINATION: configured"; else echo "TM_DESTINATION: none"; fi'
+  bash -c '
+    out=$(tmutil destinationinfo 2>&1 || true)
+    echo "$out"
+    if printf "%s\n" "$out" | grep -qE "^(Name|Mount Point)[[:space:]]*:"; then
+      echo "TM_DESTINATION: configured"
+    elif printf "%s\n" "$out" | grep -qi "no destination"; then
+      echo "TM_DESTINATION: none"
+    else
+      echo "TM_DESTINATION: unknown"
+    fi
+  '
 
 # shellcheck disable=SC2016
 run "Local Time Machine snapshots" \

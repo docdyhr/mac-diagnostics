@@ -46,7 +46,9 @@ Two layers, deliberately thin:
 - `mac_diagnostics_mcp/scripts/*.sh` — the actual diagnostics, backed by
   shared helpers in `lib-common.sh` (report header/footer, portable
   `run_with_timeout`, concurrent `run` / `collect_jobs`, temp-dir cleanup,
-  fixture test hook), `lib-findings.sh`, and `lib-assess.sh`. Each script is
+  fixture test hook), `lib-findings.sh`, and `lib-assess.sh`. Network and
+  backup raw-command normalization lives in `lib-network.sh` and
+  `lib-backup.sh`, shared by live jobs and raw-output fixtures. Each script is
   standalone, takes `--stdout` plus optional flags, and prints a plain-text
   report. These do all the real work and can be run directly without Python.
 - `mac_diagnostics_mcp/runner.py` — `run_diagnostic(script_name, **kwargs)`
@@ -70,8 +72,8 @@ disk "..."` — appended to the line as `[suggest: ...]` and lifted into a
 `suggestion` key on the structured finding; hints name the recommended
 follow-up MCP tool and are validated against the tool registry in
 `tests/test_server.py`. `runner.extract_findings()`
-lifts them into the structured tool result (`status` / `findings` /
-`report`). When adding checks to a script, also add findings for anything
+lifts them into the structured tool result (`status` / `findings` / `checks` /
+`coverage` / `report`). When adding checks to a script, also add findings for anything
 actionable — agents read findings first and the prose report only for
 detail. Severity: `INFO` observation, `WARN` worth attention, `CRIT` act now.
 `finish_report()` in `lib-common.sh` collects `emit_findings` into a variable
@@ -87,6 +89,19 @@ Emit a normalized `KEY: value` marker and anchor the grep (`^NODE_FOUND: no`)
 rather than matching prose; `tests/test_review_regressions.py` feeds every
 script its own source as `$ ` lines and requires identical findings.
 
+**Per-check coverage is separate from health.** `run()` in `lib-common.sh`
+emits `CHECK:OK:<name>` when a collection command exits zero and
+`CHECK:UNKNOWN:<name>: command exited N` on failure/timeout;
+`print_skipped_checks()` emits `CHECK:SKIPPED`. Use `check_result` for manual
+or semantic checks (`ISSUE` is available when a check detects a problem).
+`runner.extract_checks()` lifts these into `checks` and `coverage` in every
+structured result. `ok` means collection ran, not that the domain is healthy;
+findings still carry severity. A CHECK-aware run with no usable `ok`/`issue`
+checks is `incomplete` unless WARN/CRIT takes precedence and is not recorded
+as a baseline; mixed usable/unknown checks keep normal severity. Reports with
+no CHECK lines retain legacy behavior. CI validates CHECK grammar alongside
+FINDING grammar.
+
 Shared emitters in `lib-findings.sh` replace per-script copies:
 `emit_memory_findings`, `emit_thermal_findings`, `emit_persistence_findings`,
 `emit_sysext_findings`, `emit_xprotect_findings` (each takes the report and an optional suggest hint). Text from plists or
@@ -96,9 +111,10 @@ command.
 
 ### Conditional-depth checks
 
-Scripts with expensive checks (`log show` — currently sleep, crashes, and
-cpu-memory) gate them behind cheap triggers computed from live commands
-(`pmset -g assertions`, `memory_pressure`, crash-report file counts), plus a
+Scripts with expensive checks (`log show` — currently sleep, crashes,
+cpu-memory, and backup) gate them behind cheap triggers computed from live commands
+(`pmset -g assertions`, `memory_pressure`, crash-report file counts, and
+Time Machine destination/latest-backup state), plus a
 `--deep` flag that forces everything. Skipped checks are recorded via
 `skip_check()` / `print_skipped_checks()` in `lib-findings.sh` and appear in
 the report as `SKIPPED: <check> (no trigger; use --deep to force)` — skipping
@@ -124,7 +140,9 @@ compute them before launching jobs.
   / `XPROTECT_LEGACY_VERSION`. Never report the legacy version alone: it
   reads as current while XProtect scans with an older active copy.
 - `KEEP_AWAKE_PS_CMD` / `NON_APPLE_LAUNCHCTL_CMD` — process listings print
-  `comm` only, never argv (command lines carry tokens).
+  `comm` only, never argv (command lines carry tokens). The static scan rejects
+  `command`, `args`, `aux`, `-ef`, and `pgrep -l` forms; a live test verifies
+  that a secret extra process argument never appears in `comm` output.
 - These are strings for `run ... bash -c "$VAR"`: `run` executes an external
   command, so shell functions are not visible inside it — compute values with
   functions first and pass them in.
@@ -165,6 +183,30 @@ compute them before launching jobs.
   `update_node_packages`)
   carry `openWorldHint=True` — keep the hint true for any tool that contacts
   outside hosts.
+- **Network connectivity is layered.** `mac-network.sh` classifies default
+  interface/link/IP, ICMP, TCP 443, and HTTPS independently. ICMP loss alone
+  is never a general outage; successful HTTPS overrides ping-only CRIT, curl
+  failures are explicit, and connectivity CRIT requires corroborating ICMP +
+  TCP + HTTPS failure. Keep the ping/HTTPS/TCP fixture matrix conservative:
+  inconclusive combinations are WARN with the missing evidence named. Quick
+  health uses the same ICMP-only WARN wording for its single ping probe. Raw
+  ping/HTTPS/TCP/interface output is normalized by `lib-network.sh`;
+  `tests/test_raw_fixtures.py` feeds anonymized raw fixtures through those same
+  functions and then `emit_findings`. Empty, denied, localized, malformed, and
+  timed-out ping output stays unknown rather than becoming packet loss.
+- **Backup findings are method-specific.** Missing Time Machine configuration
+  means Time Machine cannot run, never that all data is unprotected. Detected
+  third-party products are installation evidence only. `latestbackup` supplies
+  age, not restoreability. Bounded `test` / `df -kP` probes assess only the
+  currently mounted destination and its free space; no mount or server login is
+  attempted, and an unmounted destination never proves server unreachability.
+  Restoreability stays `not_assessed`. Unreadable destination/snapshot state is
+  `unknown`, never `none`. Raw `tmutil`, `df`, and backupd-log output goes
+  through `lib-backup.sh`; empty successful `latestbackup` output alone means
+  no completed backup, while denial/malformed output is unknown. A path with an
+  invalid timestamp yields unknown age and a WARN. The 24-hour backupd
+  failure-event scan is capped at 256 KiB, returns counts/state only, and runs
+  for stale/unknown evidence or `deep=true`; otherwise it emits `CHECK:SKIPPED`.
 - **Mail logs are never quoted.** `mac-mail.sh` reads Connection Doctor logs
   that hold credentials and message bodies. Its parser prints a closed
   vocabulary (host, port, timestamp, counts, status word, whitelisted reply
@@ -208,7 +250,8 @@ compute them before launching jobs.
   (`tests/test_scripts_findings.py`), per-defect regressions and lib-common
   helpers (`tests/test_review_regressions.py`), `investigate_mail` and the
   stuck-system-extension check against anonymised fixtures
-  (`tests/test_mail.py`, `tests/fixtures/`), and pin parity — ruff in
+  (`tests/test_mail.py`, `tests/fixtures/`), network and backup raw-output
+  normalization (`tests/test_raw_fixtures.py`), and pin parity — ruff in
   `pyproject.toml` vs `.pre-commit-config.yaml`, SHA-pinned actions
   (`tests/test_project_config.py`) — alongside `bash -n`, shellcheck, and the
   CI smoke job (runtime < 90s and FINDING grammar per script).

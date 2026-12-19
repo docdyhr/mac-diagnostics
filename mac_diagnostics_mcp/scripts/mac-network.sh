@@ -6,16 +6,19 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "$SCRIPT_DIR/lib-findings.sh"
 # shellcheck source=mac_diagnostics_mcp/scripts/lib-common.sh
 source "$SCRIPT_DIR/lib-common.sh"
+# shellcheck source=mac_diagnostics_mcp/scripts/lib-network.sh
+source "$SCRIPT_DIR/lib-network.sh"
 
 usage() {
   cat <<EOF
 mac-network.sh
 
-Test network connectivity, DNS resolution, and interface state, plus
-native spoofing/tamper checks: cross-resolver answer comparison, macOS
-resolver stack vs direct dig, DHCP vs configured vs effective DNS,
-/etc/hosts overrides, proxy configuration, ARP duplicate-MAC detection,
-and process-attributed connections. Native macOS tools only — third-party
+Test layered network connectivity — default interface/link/IP, ICMP, DNS,
+TCP 443, and HTTPS — plus native spoofing/tamper checks: cross-resolver
+answer comparison, macOS resolver stack vs direct dig, DHCP vs configured
+vs effective DNS, /etc/hosts overrides, proxy configuration, ARP
+duplicate-MAC detection, and process-attributed connections. ICMP loss
+alone never proves a general outage. Native macOS tools only — third-party
 integrations (Little Snitch, KnockKnock, ...) live in mac-network-addons.sh.
 
 Usage:
@@ -40,37 +43,6 @@ done
 emit_findings() {
   local report_file="$1"
 
-  local loss_1111 loss_8888 pct_1111 pct_8888
-  loss_1111=$(grep -A12 'Connectivity: ping 1.1.1.1' "$report_file" | grep -oE '[0-9.]+% packet loss' | head -1 || true)
-  loss_8888=$(grep -A12 'Connectivity: ping 8.8.8.8' "$report_file" | grep -oE '[0-9.]+% packet loss' | head -1 || true)
-  pct_1111=$(echo "$loss_1111" | grep -oE '^[0-9]+' || true)
-  pct_8888=$(echo "$loss_8888" | grep -oE '^[0-9]+' || true)
-
-  if [[ "$loss_1111" == "100.0% packet loss" && "$loss_8888" == "100.0% packet loss" ]]; then
-    finding CRIT network "no outbound connectivity — 100% packet loss to both 1.1.1.1 and 8.8.8.8"
-  elif [[ ( "$loss_1111" == "0.0% packet loss" && "$loss_8888" == "100.0% packet loss" ) || ( "$loss_8888" == "0.0% packet loss" && "$loss_1111" == "100.0% packet loss" ) ]]; then
-    # One target perfectly reachable, the other completely dark: that is a
-    # filter (firewall, captive network, ISP or VPN policy), not a bad link.
-    finding WARN network "one ping target is fully reachable and the other fully blocked (1.1.1.1: ${loss_1111}, 8.8.8.8: ${loss_8888}) — ICMP or route filtering, not link quality"
-  elif [[ "$loss_1111" == "0.0% packet loss" && ( -z "$loss_8888" || "$loss_8888" == "0.0% packet loss" ) ]]; then
-    finding INFO network "outbound connectivity OK (0% packet loss to 1.1.1.1)"
-  elif [[ -n "$pct_1111" || -n "$pct_8888" ]]; then
-    finding --suggest "wifi_quality" WARN network "packet loss detected (${loss_1111:-timeout} to 1.1.1.1, ${loss_8888:-timeout} to 8.8.8.8) — unstable link or upstream route"
-  fi
-
-  if grep -q "can't find apple.com" "$report_file"; then
-    finding WARN dns "DNS resolution failed for apple.com on at least one resolver"
-  fi
-
-  local http_code
-  http_code=$(grep -oE 'HTTP [0-9]{3}' "$report_file" | grep -oE '[0-9]{3}' | head -1 || true)
-  if [[ -n "$http_code" && "$http_code" != "200" ]]; then
-    finding WARN network "HTTPS request to apple.com returned HTTP ${http_code}"
-  elif [[ "$http_code" == "200" ]]; then
-    finding INFO network "HTTPS request to apple.com succeeded (HTTP 200)"
-  fi
-
-  # --- DNS tamper / spoofing findings (from normalized KEY: lines) ------
   val_of() { grep -oE "^$1: .+" "$report_file" | head -1 | cut -d' ' -f2- || true; }
 
   ips_overlap() {
@@ -80,6 +52,143 @@ emit_findings() {
     done
     return 1
   }
+
+  local net_iface net_link net_ip
+  net_iface=$(val_of NET_INTERFACE)
+  net_link=$(val_of NET_LINK)
+  net_ip=$(val_of NET_IP)
+  if [[ "$net_iface" == "none" ]]; then
+    finding WARN network "no default-route interface found — local interface, link, and IP configuration need attention"
+  elif [[ "$net_iface" == "unknown" ]]; then
+    finding WARN network "default-route interface could not be determined — local link and IP assessment incomplete"
+  elif [[ -n "$net_iface" ]]; then
+    if [[ "$net_link" == "inactive" ]]; then
+      finding WARN network "default-route interface ${net_iface} is inactive — local link is down"
+    elif [[ "$net_ip" == "no" ]]; then
+      finding WARN network "default-route interface ${net_iface} has no IP address — local IP configuration is unavailable"
+    elif [[ "$net_link" == "active" && "$net_ip" == "yes" ]]; then
+      finding INFO network "default-route interface ${net_iface} is active and has an IP address"
+    elif [[ "$net_link" == "unknown" || "$net_ip" == "unknown" ]]; then
+      finding WARN network "interface/link/IP assessment incomplete for ${net_iface} (link ${net_link:-unknown}, IP ${net_ip:-unknown})"
+    fi
+  fi
+
+  local loss_1111 loss_8888 pct_1111 pct_8888 result_1111 result_8888
+  local normalized_ping=0 icmp_unknown_in_primary=0
+  result_1111=$(val_of PING_1111_RESULT)
+  result_8888=$(val_of PING_8888_RESULT)
+  pct_1111=$(val_of PING_1111_LOSS_PCT)
+  pct_8888=$(val_of PING_8888_LOSS_PCT)
+  [[ "$pct_1111" == "unknown" ]] && pct_1111=""
+  [[ "$pct_8888" == "unknown" ]] && pct_8888=""
+  if [[ -n "$result_1111" || -n "$result_8888" ]]; then
+    normalized_ping=1
+  else
+    # Legacy fixtures contain report sections but no normalized ping markers.
+    loss_1111=$(grep -A12 'Connectivity: ping 1.1.1.1' "$report_file" | grep -oE '[0-9.]+% packet loss' | head -1 || true)
+    loss_8888=$(grep -A12 'Connectivity: ping 8.8.8.8' "$report_file" | grep -oE '[0-9.]+% packet loss' | head -1 || true)
+    pct_1111=$(echo "$loss_1111" | grep -oE '^[0-9]+' || true)
+    pct_8888=$(echo "$loss_8888" | grep -oE '^[0-9]+' || true)
+  fi
+  if [[ "$normalized_ping" == "1" ]]; then
+    if [[ -n "$pct_1111" ]]; then loss_1111="${pct_1111}% packet loss"; pct_1111="${pct_1111%%.*}"; fi
+    if [[ -n "$pct_8888" ]]; then loss_8888="${pct_8888}% packet loss"; pct_8888="${pct_8888%%.*}"; fi
+    if [[ -z "$result_1111" && -n "$pct_1111" ]]; then
+      if [[ "$pct_1111" == "0" ]]; then result_1111=ok; elif [[ "$pct_1111" == "100" ]]; then result_1111=unreachable; else result_1111=loss; fi
+    fi
+    if [[ -z "$result_8888" && -n "$pct_8888" ]]; then
+      if [[ "$pct_8888" == "0" ]]; then result_8888=ok; elif [[ "$pct_8888" == "100" ]]; then result_8888=unreachable; else result_8888=loss; fi
+    fi
+  fi
+
+  local https_result http_code curl_exit tcp_result https_parse
+  local https_in_primary=0 tcp_in_primary=0
+  https_result=$(val_of HTTPS_RESULT)
+  http_code=$(val_of HTTPS_HTTP_CODE)
+  curl_exit=$(val_of HTTPS_CURL_EXIT)
+  tcp_result=$(val_of TCP_443_RESULT)
+  https_parse=$(val_of HTTPS_PARSE)
+  # Read legacy prose only when no normalized HTTPS result is available.
+  if [[ -z "$https_result" && -z "$http_code" ]]; then
+    http_code=$(grep -oE 'HTTP [0-9]{3}' "$report_file" | grep -oE '[0-9]{3}' | head -1 || true)
+    [[ "$http_code" != "000" && -n "$http_code" ]] && https_result=completed
+  fi
+
+  if [[ "$pct_1111" == "100" && "$pct_8888" == "100" ]]; then
+    if [[ "$https_result" == "completed" && "$http_code" =~ ^[0-9]{3}$ && "$http_code" != "000" ]]; then
+      finding INFO network "ICMP unreachable to both 1.1.1.1 and 8.8.8.8, but HTTPS reached apple.com — ICMP filtering, not a general outage"
+    elif [[ "$https_result" == "failed" && "$https_parse" == "invalid" ]]; then
+      finding WARN network "ICMP unreachable to both ping targets, but HTTPS output was malformed (curl exit ${curl_exit:-unknown}); TCP 443 was ${tcp_result:-not assessed} — general connectivity unconfirmed"
+      https_in_primary=1
+      [[ "$tcp_result" == "failed" ]] && tcp_in_primary=1
+    elif [[ "$https_result" == "failed" && "$tcp_result" == "failed" ]]; then
+      finding CRIT network "outbound connectivity failed across layers: ICMP unreachable to both ping targets, TCP apple.com:443 failed, and HTTPS failed (curl exit ${curl_exit:-unknown})"
+      https_in_primary=1
+      tcp_in_primary=1
+    elif [[ "$https_result" == "failed" && "$tcp_result" == "ok" ]]; then
+      finding WARN network "ICMP unreachable to both ping targets and HTTPS failed (curl exit ${curl_exit:-unknown}), but TCP apple.com:443 succeeded — DNS, TLS, HTTP, or proxy issue rather than a general outage"
+      https_in_primary=1
+    elif [[ "$https_result" == "failed" ]]; then
+      finding WARN network "ICMP unreachable to both ping targets and HTTPS failed (curl exit ${curl_exit:-unknown}); TCP 443 was ${tcp_result:-not assessed} — general connectivity unconfirmed"
+      https_in_primary=1
+    elif [[ "$tcp_result" == "failed" ]]; then
+      finding WARN network "ICMP unreachable to both ping targets and TCP apple.com:443 failed; HTTPS was not assessed — general connectivity unconfirmed"
+      tcp_in_primary=1
+    elif [[ "$tcp_result" == "ok" ]]; then
+      finding INFO network "ICMP unreachable to both 1.1.1.1 and 8.8.8.8, but TCP apple.com:443 succeeded — ICMP filtering, not a general outage"
+    else
+      finding WARN network "ICMP unreachable to both 1.1.1.1 and 8.8.8.8; TCP/HTTPS corroboration unavailable — general connectivity unknown"
+    fi
+  elif [[ ( "$pct_1111" == "0" && "$pct_8888" == "100" ) || ( "$pct_8888" == "0" && "$pct_1111" == "100" ) ]]; then
+    # One target perfectly reachable, the other completely dark: that is a
+    # filter (firewall, captive network, ISP or VPN policy), not a bad link.
+    finding WARN network "one ping target is fully reachable and the other fully blocked (1.1.1.1: ${loss_1111}, 8.8.8.8: ${loss_8888}) — ICMP or route filtering, not link quality"
+  elif [[ "$normalized_ping" == "1" && "$result_1111" == "unknown" && "$result_8888" == "unknown" ]]; then
+    finding WARN network "ICMP reachability could not be determined for either ping target (empty, denied, localized, malformed, or timed-out output)"
+    icmp_unknown_in_primary=1
+  elif [[ "$normalized_ping" == "1" && ( "$result_1111" == "unreachable" || "$result_8888" == "unreachable" ) ]]; then
+    finding WARN network "ICMP results incomplete or asymmetric (1.1.1.1: ${result_1111:-unknown}, 8.8.8.8: ${result_8888:-unknown}) — general connectivity unconfirmed"
+    [[ "$result_1111" == "unknown" || "$result_8888" == "unknown" ]] && icmp_unknown_in_primary=1
+  elif [[ "$pct_1111" == "0" && ( -z "$pct_8888" || "$pct_8888" == "0" ) ]]; then
+    finding INFO network "ICMP reachability OK (0% packet loss to 1.1.1.1)"
+  elif [[ "$pct_8888" == "0" && -z "$pct_1111" ]]; then
+    finding INFO network "ICMP reachability OK (0% packet loss to 8.8.8.8)"
+  elif [[ -n "$pct_1111" || -n "$pct_8888" ]]; then
+    finding --suggest "wifi_quality" WARN network "packet loss detected (${loss_1111:-timeout} to 1.1.1.1, ${loss_8888:-timeout} to 8.8.8.8) — unstable link or upstream route"
+  fi
+  if [[ "$normalized_ping" == "1" && "$icmp_unknown_in_primary" == "0" && ( "$result_1111" == "unknown" || "$result_8888" == "unknown" ) ]]; then
+    finding WARN network "ICMP reachability incomplete (1.1.1.1: ${result_1111:-unknown}, 8.8.8.8: ${result_8888:-unknown})"
+  fi
+
+  if [[ "$https_result" == "failed" && "$https_in_primary" == "0" ]]; then
+    if [[ "$https_parse" == "invalid" ]]; then
+      finding WARN network "HTTPS request to apple.com returned malformed curl output (curl exit ${curl_exit:-unknown}) — transport outcome unconfirmed"
+    else
+      finding WARN network "HTTPS request to apple.com failed (curl exit ${curl_exit:-unknown}) — inspect DNS, TCP, proxy, and TLS layers"
+    fi
+  elif [[ "$https_result" == "completed" && "$http_code" =~ ^[0-9]{3}$ && "$http_code" != "000" ]]; then
+    if [[ "$http_code" == "200" ]]; then
+      finding INFO network "HTTPS request to apple.com succeeded (HTTP 200)"
+    else
+      finding WARN network "HTTPS request to apple.com returned HTTP ${http_code}"
+    fi
+  fi
+
+  if [[ "$tcp_result" == "ok" ]]; then
+    finding INFO network "TCP connection to apple.com:443 succeeded"
+  elif [[ "$tcp_result" == "failed" && "$tcp_in_primary" == "0" ]]; then
+    if [[ "$https_result" == "completed" ]]; then
+      finding WARN network "TCP probe to apple.com:443 failed although HTTPS succeeded — probe-specific filtering or transient failure"
+    else
+      finding WARN network "TCP connection to apple.com:443 failed"
+    fi
+  fi
+
+  if grep -q "can't find apple.com" "$report_file"; then
+    finding WARN dns "DNS resolution failed for apple.com on at least one resolver"
+  fi
+
+  # --- DNS tamper / spoofing findings (from normalized KEY: lines) ------
 
   local ans_default ans_1111 ans_stack
   ans_default=$(val_of DNSANS_DEFAULT)
@@ -193,16 +302,19 @@ print_interpretation() {
 Suggested interpretation
 ============================================================
 
-1. If ping 1.1.1.1 fails:
-   -> Router/ISP connectivity issue, or captive portal on public Wi-Fi.
-2. Partial packet loss (>0%):
+1. If both ping targets fail but TCP or HTTPS succeeds:
+   -> ICMP is filtered; this is not a general connectivity outage.
+2. If ICMP, TCP, and HTTPS all fail:
+   -> Outbound failure is corroborated. Check local link/IP, DNS, proxy,
+      router/ISP connectivity, or a captive portal.
+3. Partial packet loss (>0%):
    -> Run mac-wifi.sh to check signal/SNR if on Wi-Fi, or test Ethernet.
-3. DNS tamper findings:
+4. DNS tamper findings:
    -> Disjoint resolver answers: re-test a second domain before concluding
       spoofing — CDNs legitimately geo-steer.
    -> Stack vs dig divergence: check System Settings -> Network -> VPN &
       Filters, /etc/resolver/, or a local DNS proxy (Little Snitch, dnscrypt).
-4. Proxy / PAC or ARP duplicate MAC warnings:
+5. Proxy / PAC or ARP duplicate MAC warnings:
    -> On untrusted Wi-Fi treat unexpected proxies or duplicate gateway MACs as
       potential MITM and disconnect.
 
@@ -225,6 +337,23 @@ run --timeout 15 "Routing table" netstat -rn
 
 run --timeout 15 "Network information (scutil --nwi)" \
   bash -c "scutil --nwi 2>/dev/null || echo 'scutil nwi not available'"
+
+# Keep local interface, link, and IP evidence separate from reachability.
+# shellcheck disable=SC2016
+run --timeout 15 "Layered connectivity: default interface, link and IP" \
+  bash -c '
+    # shellcheck source=mac_diagnostics_mcp/scripts/lib-network.sh
+    source "$1/lib-network.sh"
+    route_rc=0
+    route_raw=$(route -n get default 2>&1) || route_rc=$?
+    ifconfig_rc=0
+    ifconfig_raw=""
+    iface=$(printf "%s\n" "$route_raw" | awk "/^[[:space:]]*interface:/ {print \$2; exit}")
+    if (( route_rc == 0 )) && [[ "$iface" =~ ^[a-z][a-z0-9]*$ ]]; then
+      ifconfig_raw=$(ifconfig "$iface" 2>&1) || ifconfig_rc=$?
+    fi
+    network_normalize_interface "$route_rc" "$ifconfig_rc" "$route_raw" "$ifconfig_raw"
+  ' _ "$SCRIPT_DIR"
 
 run --timeout 15 "DNS configuration (scutil --dns)" scutil --dns
 
@@ -337,11 +466,42 @@ run --timeout 15 "System extensions" \
     systemextensionsctl list 2>/dev/null | grep -E "^\*" | head -10 | sed "s/^/SYSEXT: /" || true
   '
 
+# Raw ping output is retained for detail; findings consume only the normalizer's
+# markers. A nonzero exit without a valid summary remains unknown.
+# shellcheck disable=SC2016
 run --timeout 15 "Connectivity: ping 1.1.1.1 (4 packets)" \
-  ping -c 4 1.1.1.1
+  bash -c '
+    # shellcheck source=mac_diagnostics_mcp/scripts/lib-network.sh
+    source "$1/lib-network.sh"
+    rc=0
+    raw=$(ping -c 4 1.1.1.1 2>&1) || rc=$?
+    printf "%s\n" "$raw"
+    printf "%s\n" "$raw" | network_normalize_ping "$rc" 1111
+  ' _ "$SCRIPT_DIR"
 
+# shellcheck disable=SC2016
 run --timeout 15 "Connectivity: ping 8.8.8.8 (4 packets)" \
-  ping -c 4 8.8.8.8
+  bash -c '
+    # shellcheck source=mac_diagnostics_mcp/scripts/lib-network.sh
+    source "$1/lib-network.sh"
+    rc=0
+    raw=$(ping -c 4 8.8.8.8 2>&1) || rc=$?
+    printf "%s\n" "$raw"
+    printf "%s\n" "$raw" | network_normalize_ping "$rc" 8888
+  ' _ "$SCRIPT_DIR"
+
+# A direct TCP result distinguishes ICMP filtering from a failed HTTPS request.
+# The normalized marker is the probe result; the outer command always returns
+# zero so a refused connection remains reportable evidence rather than a lost job.
+# shellcheck disable=SC2016
+run --timeout 15 "TCP connectivity: apple.com 443" \
+  bash -c '
+    # shellcheck source=mac_diagnostics_mcp/scripts/lib-network.sh
+    source "$1/lib-network.sh"
+    rc=0
+    nc -z -G 5 -w 5 www.apple.com 443 >/dev/null 2>&1 || rc=$?
+    network_normalize_tcp "$rc" </dev/null
+  ' _ "$SCRIPT_DIR"
 
 run --timeout 15 "DNS resolution: nslookup apple.com (default resolver)" \
   nslookup apple.com
@@ -381,8 +541,18 @@ run --timeout 15 "User processes with port-53 (DNS) sockets" \
 run --timeout 15 "Listening ports" \
   bash -c "netstat -an | grep -i listen | sort | head -40"
 
-run --timeout 15 "HTTP latency test (apple.com)" \
-  bash -c "curl -s -o /dev/null -w 'HTTP %{http_code} — total %{time_total}s (DNS %{time_namelookup}s, connect %{time_connect}s, SSL %{time_appconnect}s)\n' --max-time 10 https://www.apple.com || echo 'curl failed'"
+# Preserve timing detail, but normalize transport failure separately from an
+# HTTP response. curl's HTTP 000 on failure is not an HTTP server response.
+# shellcheck disable=SC2016
+run --timeout 15 "HTTPS latency and result (apple.com)" \
+  bash -c '
+    # shellcheck source=mac_diagnostics_mcp/scripts/lib-network.sh
+    source "$1/lib-network.sh"
+    rc=0
+    out=$(curl -s -o /dev/null -w "HTTP %{http_code} — total %{time_total}s (DNS %{time_namelookup}s, connect %{time_connect}s, SSL %{time_appconnect}s)\n" --max-time 10 https://www.apple.com 2>/dev/null) || rc=$?
+    printf "%s\n" "$out"
+    printf "%s\n" "$out" | network_normalize_https "$rc"
+  ' _ "$SCRIPT_DIR"
 
 collect_jobs
 finish_report

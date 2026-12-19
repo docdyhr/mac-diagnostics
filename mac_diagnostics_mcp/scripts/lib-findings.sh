@@ -258,5 +258,6 @@ print_skipped_checks() {
   section "Skipped checks (no trigger; re-run with ${SKIP_FORCE_HINT} to force)"
   for c in "${SKIPPED_CHECKS[@]}"; do
     echo "SKIPPED: $c (no trigger; use ${SKIP_FORCE_HINT} to force)"
+    check_result SKIPPED "run_$c" "no trigger; use ${SKIP_FORCE_HINT} to force"
   done
 }

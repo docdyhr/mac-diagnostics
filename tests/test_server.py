@@ -422,6 +422,14 @@ class TestInvestigateMailTool:
                 "truncated": False,
                 "failed": False,
                 "findings": [],
+                "checks": [],
+                "coverage": {
+                    "total": 0,
+                    "ok": 0,
+                    "issue": 0,
+                    "unknown": 0,
+                    "skipped": 0,
+                },
                 "report": "",
             }
 
