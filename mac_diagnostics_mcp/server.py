@@ -428,8 +428,8 @@ def security_audit(
 
     Checks FileVault, SIP, Gatekeeper, XProtect version (the active copy
     XProtect scans with; WARN when Software Update's legacy bundle is
-    newer, i.e. the iCloud update is stuck), application firewall
-    (state/stealth), sharing services via system-wide listening TCP ports (SSH,
+    newer, i.e. iCloud has not delivered that version yet), application
+    firewall (state/stealth), sharing services via system-wide listening TCP ports (SSH,
     VNC, ARD, SMB, AFP, plus wildcard listeners), account hygiene (automatic
     login, guest account, screensaver password, admin users), and spot-checks
     third-party persistence items for unsigned/ad-hoc binaries, interpreter
