@@ -183,6 +183,80 @@ boot_disk_pct() {
   if [[ "$pct" =~ ^[0-9]+$ ]]; then echo "$pct"; else echo unknown; fi
 }
 
+# Parse `systemextensionsctl list` output (stdin) into normalized markers:
+#   SYSEXT_ITEM|<bundle id>|<version>|<state>
+#   SYSEXT_PENDING|<bundle id>|<version>|<state>   uninstall waits for a reboot
+#   SYSEXT_DUP|<bundle id>|<v1> (<state1>), <v2> (<state2>)
+#   SYSEXT_COUNT: N
+# An upgraded extension whose old version is "terminated waiting to uninstall
+# on reboot" sits next to the new one until the Mac restarts; two generations
+# of one network filter can block or stall connections (2026-12-18: Little
+# Snitch 6.6 pending uninstall beside 7.0 held every IMAP connection open).
+# Names and states come from installed software, so everything outside a
+# conservative character set becomes "?" before it reaches a report.
+parse_sysext_list() {
+  awk -F'\t' '
+    function clean(s) { gsub(/[^A-Za-z0-9 ._\/+-]/, "?", s); return s }
+    {
+      sub(/\r$/, "")
+      if (!match($0, /\[[^]]*\][ \t]*$/)) next
+      state = substr($0, RSTART + 1)
+      sub(/\][ \t]*$/, "", state)
+      bundle = ""
+      for (i = 1; i <= NF; i++) {
+        if ($i ~ /^[A-Za-z0-9._-]+ \([^)]*\)$/) {
+          bundle = $i; sub(/ \(.*$/, "", bundle)
+          ver = $i; sub(/^[^(]*\(/, "", ver); sub(/\)$/, "", ver)
+        }
+      }
+      if (bundle == "" || bundle == "bundleID") next
+      bundle = clean(bundle); ver = clean(ver); state = clean(state)
+      total++
+      print "SYSEXT_ITEM|" bundle "|" ver "|" state
+      if (state ~ /waiting to uninstall on reboot/) {
+        print "SYSEXT_PENDING|" bundle "|" ver "|" state
+      }
+      if (!((bundle, ver) in seen)) {
+        seen[bundle, ver] = 1
+        if (!(bundle in versions)) order[++n] = bundle
+        versions[bundle]++
+        detail[bundle] = detail[bundle] (detail[bundle] == "" ? "" : ", ") ver " (" state ")"
+      }
+    }
+    END {
+      for (i = 1; i <= n; i++) {
+        if (versions[order[i]] > 1) print "SYSEXT_DUP|" order[i] "|" detail[order[i]]
+      }
+      print "SYSEXT_COUNT: " total + 0
+    }
+  '
+}
+
+# Whole days since boot (sysctl kern.boottime), or "unknown".
+uptime_days() {
+  local boot now
+  boot=$(sysctl -n kern.boottime 2>/dev/null | sed -n 's/^{ sec = \([0-9][0-9]*\),.*/\1/p' || true)
+  now=$(date +%s)
+  if [[ "$boot" =~ ^[0-9]+$ ]] && (( now >= boot )); then
+    echo $(( (now - boot) / 86400 ))
+  else
+    echo unknown
+  fi
+}
+
+# Body of a "system extension states" report section: the markers above plus
+# UPTIME_DAYS, for emit_sysext_findings (lib-findings.sh). A shell function,
+# so call it directly and hand the result to append_job_section.
+sysext_markers() {
+  if ! command -v systemextensionsctl >/dev/null 2>&1; then
+    echo "SYSEXT_AVAILABLE: no"
+    return 0
+  fi
+  echo "SYSEXT_AVAILABLE: yes"
+  { run_with_timeout 8 systemextensionsctl list 2>/dev/null || true; } | parse_sysext_list
+  echo "UPTIME_DAYS: $(uptime_days)"
+}
+
 # Resolve OUTDIR (temp dir in --stdout mode, Desktop folder for interactive CLI,
 # or explicit --out which always wins and is never auto-deleted), set up
 # cleanup trap, and write the report header.

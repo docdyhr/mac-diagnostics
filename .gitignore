@@ -12,6 +12,7 @@ mac-cpu-memory-*/
 mac-disk-health-*/
 mac-network-*/
 mac-network-addons-*/
+mac-mail-*/
 mac-quick-health-*/
 mac-security-*/
 mac-backup-*/

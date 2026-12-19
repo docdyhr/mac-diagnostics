@@ -5,6 +5,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- **`investigate_mail` MCP tool** (`mac-mail.sh`) — diagnoses why Mail cannot reach its servers from three sources: Mail's Connection Doctor logs (each host and port classified never connected / TLS failed / login rejected / OK), active probes (TCP to 993, 143, 587 and 465 plus 443 as a control, TLS handshakes, system DNS against 1.1.1.1) and the local network filters (Little Snitch, LuLu, VPN, proxy, stuck system extensions). Two or more unrelated providers failing on one port while other ports answer is reported as CRIT `local block on port N`. Parameters: `hosts`, `log_dir`, `probe`, plus `compare_last` and `include_report`. Read-only and open-world; `probe=false` contacts no host.
+  - No log content is ever returned: the logs hold credentials and mail, so the parser emits host names, ports, timestamps, counts and reply codes only.
+  - Every probe has two timeouts (its own, and an outer kill): a network filter can accept a connection and hold it open.
+  - Probes run as `nc`/`openssl`, not as Mail. A block seen only by probes while a per-app filter (Little Snitch, LuLu) is active and Mail's log shows no failure is WARN, not CRIT; so is a block seen only in a log older than a day.
+  - Without logs, an INFO finding explains how to turn Connection Doctor logging on.
+- **Stuck system extension check** in `check_network_addons` (and `investigate_mail` when connections fail): WARN for an extension in state `terminated waiting to uninstall on reboot`, and for one bundle ID loaded in two versions. The restart advice names the uptime once the Mac has been up two days or more. Shared code: `parse_sysext_list` / `sysext_markers` in `lib-common.sh`, `emit_sysext_findings` in `lib-findings.sh`.
+- **`triage` routes** for mail symptoms (`mail`, `email`, `imap`, `smtp`, `inbox`, `connection doctor`) to `investigate_mail`, and `extension` / `network filter` to `check_network_addons`.
+
 ### Fixed
 - The MCP server now reports the package version as `serverInfo.version`. It passed no version to FastMCP, so clients saw FastMCP's own version instead (an 0.8.1 install with FastMCP 4.2.10 reported `4.2.10`).
 

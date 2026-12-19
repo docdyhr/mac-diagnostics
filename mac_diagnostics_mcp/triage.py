@@ -139,6 +139,30 @@ _ROUTES: list[tuple[tuple[str, ...], list[tuple[str, dict[str, Any], str]]]] = [
     ),
     (
         (
+            "mail",
+            "email",
+            "e-mail",
+            "imap",
+            "smtp",
+            "inbox",
+            "connection doctor",
+        ),
+        [
+            (
+                "investigate_mail",
+                {},
+                "Mail's connection logs, port/TLS probes, local port blocks",
+            ),
+            (
+                "check_network_addons",
+                {},
+                "network filters and stuck system extensions that block mail ports",
+            ),
+            ("investigate_network", {}, "general connectivity and DNS"),
+        ],
+    ),
+    (
+        (
             "little snitch",
             "lulu",
             "knockknock",
@@ -149,13 +173,17 @@ _ROUTES: list[tuple[tuple[str, ...], list[tuple[str, dict[str, Any], str]]]] = [
             "mitm",
             "proxy",
             "dnscrypt",
+            "extension",
+            "extensions",
+            "network filter",
         ),
         [
             ("investigate_network", {}, "DNS-tamper, proxy/PAC, and ARP checks"),
             (
                 "check_network_addons",
                 {},
-                "third-party firewall, DNS proxy, and Endpoint Security state",
+                "third-party firewall, DNS proxy, Endpoint Security state, "
+                "and stuck system extensions",
             ),
             ("security_audit", {}, "baseline system controls and persistence"),
         ],
@@ -228,7 +256,8 @@ _COMPILED_ROUTES: list[
 _FALLBACK_NOTE = (
     "No symptom keyword matched. Start with quick_health_check and follow its "
     "findings. Known symptom families: slow, battery, sleep, crash, disk, "
-    "backup, wifi, network, addons/tamper, security, startup, update, mcp, node."
+    "backup, wifi, mail, network, addons/tamper, security, startup, update, mcp, "
+    "node."
 )
 
 

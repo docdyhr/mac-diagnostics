@@ -1,0 +1,51 @@
+INITIATING CONNECTION Dec 18 07:26:19.787 host:smtp.mail.me.com -- port:587 -- socket:0x0 -- thread:0x792156d940
+
+CONNECTED Dec 18 07:26:19.984 [kCFStreamSocketSecurityLevelNone] -- host:smtp.mail.me.com -- port:587 -- socket:0x7926e25800 -- thread:0x792156d940
+
+READ Dec 18 07:26:20.367 [kCFStreamSocketSecurityLevelNone] -- host:smtp.mail.me.com -- port:587 -- socket:0x7926e25800 -- thread:0x792156d940
+220 iCloud SMTP - outbound.ci.icloud.com 3.10.5 (FIXTURE-0000000000000000000000)
+
+WROTE Dec 18 07:26:20.367 [kCFStreamSocketSecurityLevelNone] -- host:smtp.mail.me.com -- port:587 -- socket:0x7926e25800 -- thread:0x792156d940
+EHLO smtpclient.apple
+
+READ Dec 18 07:26:20.539 [kCFStreamSocketSecurityLevelNone] -- host:smtp.mail.me.com -- port:587 -- socket:0x7926e25800 -- thread:0x792156d940
+250-outbound.ci.icloud.com
+250-PIPELINING
+250-SIZE 28319744
+250-ETRN
+250-STARTTLS
+250-ENHANCEDSTATUSCODES
+250-8BITMIME
+250-DSN
+250-SMTPUTF8
+250 CHUNKING
+
+WROTE Dec 18 07:26:20.539 [kCFStreamSocketSecurityLevelNone] -- host:smtp.mail.me.com -- port:587 -- socket:0x7926e25800 -- thread:0x792156d940
+STARTTLS
+
+READ Dec 18 07:26:20.707 [kCFStreamSocketSecurityLevelNone] -- host:smtp.mail.me.com -- port:587 -- socket:0x7926e25800 -- thread:0x792156d940
+220 2.0.0 Ready to start TLS
+
+WROTE Dec 18 07:26:21.284 [kCFStreamSocketSecurityLevelTLSv1_2] -- host:smtp.mail.me.com -- port:587 -- socket:0x7926e25800 -- thread:0x792156d940
+EHLO smtpclient.apple
+
+READ Dec 18 07:26:21.457 [kCFStreamSocketSecurityLevelTLSv1_2] -- host:smtp.mail.me.com -- port:587 -- socket:0x7926e25800 -- thread:0x792156d940
+250-outbound.ci.icloud.com
+250-PIPELINING
+250-SIZE 28319744
+250-ETRN
+250-AUTH LOGIN PLAIN ATOKEN ATOKEN2 WSTOKEN WETOKEN XOAUTH2
+250-ENHANCEDSTATUSCODES
+250-8BITMIME
+250-DSN
+250-SMTPUTF8
+250 CHUNKING
+
+WROTE Dec 18 07:26:21.477 [kCFStreamSocketSecurityLevelTLSv1_2] -- host:smtp.mail.me.com -- port:587 -- socket:0x7926e25800 -- thread:0x792156d940
+AUTH PLAIN AGZpeHR1cmUtdXNlckBleGFtcGxlLmNvbQBGSVhUVVJFLVNFQ1JFVC1ub3QtYS1yZWFsLXBhc3N3b3Jk
+
+READ Dec 18 07:26:21.870 [kCFStreamSocketSecurityLevelTLSv1_2] -- host:smtp.mail.me.com -- port:587 -- socket:0x7926e25800 -- thread:0x792156d940
+235 2.7.0 Authentication successful
+
+WROTE Dec 18 07:26:21.871 [kCFStreamSocketSecurityLevelTLSv1_2] -- host:smtp.mail.me.com -- port:587 -- socket:0x7926e25800 -- thread:0x792156d940
+QUIT

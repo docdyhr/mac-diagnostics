@@ -18,7 +18,9 @@ mac-network-addons.sh
 
 Audit third-party network/security tools (Little Snitch, KnockKnock,
 Netiquette, LuLu, DNSMonitor, Mac Monitor, eslogger, osquery, dnscrypt-proxy):
-presence, versions, running state, and extension status. All checks are
+presence, versions, running state, and extension status, plus system
+extensions stuck waiting to uninstall on reboot or loaded in two versions.
+All checks are
 read-only and feature-detected; absent tools are skipped explicitly.
 
 Usage:
@@ -114,6 +116,8 @@ emit_findings() {
   elif grep -q '^DNSCRYPT_PRESENT: yes' "$report_file"; then
     finding INFO dns "dnscrypt-proxy installed but not answering on 127.0.0.1:53"
   fi
+
+  emit_sysext_findings "$report_file"
 
   local dnscrypt_on=0 ls_on=0
   grep -q '^DNSCRYPT_LOCAL: listening' "$report_file" && dnscrypt_on=1
@@ -306,6 +310,12 @@ if [[ "$DEEP" -eq 1 ]]; then
 else
   skip_check "osquery resolver/socket snapshot (third-party)"
 fi
+
+# A shell function (not an external command), so it runs here rather than
+# through run(); it is one systemextensionsctl call under its own timeout.
+sysext_markers > "$JOBS_DIR/sysext-markers.txt"
+append_job_section "System extension states (pending uninstall, duplicate versions)" \
+  "systemextensionsctl list; sysctl -n kern.boottime" "$JOBS_DIR/sysext-markers.txt"
 
 collect_jobs
 print_skipped_checks >> "$REPORT"

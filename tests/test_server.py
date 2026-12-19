@@ -30,6 +30,7 @@ READ_ONLY_TOOLS = {
     "wifi_quality",
     "check_software_updates",
     "check_network_addons",
+    "investigate_mail",
 }
 
 
@@ -97,6 +98,7 @@ def test_open_world_annotations():
     expected_open_world = {
         "quick_health_check",
         "investigate_network",
+        "investigate_mail",
         "check_software_updates",
         "inspect_node_packages",
         "update_node_packages",
@@ -281,6 +283,27 @@ class TestTriage:
         ).structured_content
         assert node_res["plan"][0]["tool"] == "inspect_node_packages"
 
+    def test_routes_mail_and_extension_symptoms(self):
+        mail = run(
+            lambda c: c.call_tool("triage", {"symptom": "Mail cannot connect to IMAP"})
+        ).structured_content
+        tools = [s["tool"] for s in mail["plan"]]
+        assert tools[0] == "investigate_mail"
+        assert "check_network_addons" in tools
+
+        # "email" must not match inside other words, and vice versa.
+        gmail = run(
+            lambda c: c.call_tool("triage", {"symptom": "gmail website is slow"})
+        ).structured_content
+        assert "investigate_mail" not in [s["tool"] for s in gmail["plan"]]
+
+        ext = run(
+            lambda c: c.call_tool(
+                "triage", {"symptom": "a system extension is stuck after an upgrade"}
+            )
+        ).structured_content
+        assert "check_network_addons" in [s["tool"] for s in ext["plan"]]
+
     def test_unknown_symptom_falls_back_to_quick_health(self):
         result = run(lambda c: c.call_tool("triage", {"symptom": "it is being weird"}))
         plan = result.structured_content["plan"]
@@ -381,3 +404,54 @@ class TestSuggestionHints:
             assert tool in registered, (
                 f"{script}:{lineno}: --suggest names unregistered tool {tool!r}"
             )
+
+
+class TestInvestigateMailTool:
+    """The tool's arguments reach the script as validated flags."""
+
+    def _call(self, monkeypatch, args):
+        captured = {}
+
+        def fake(script_name, **kwargs):
+            captured["script"] = script_name
+            captured.update(kwargs)
+            return {
+                "script": script_name,
+                "status": "ok",
+                "timed_out": False,
+                "truncated": False,
+                "failed": False,
+                "findings": [],
+                "report": "",
+            }
+
+        monkeypatch.setattr(
+            "mac_diagnostics_mcp.server.run_diagnostic_structured", fake
+        )
+        run(lambda c: c.call_tool("investigate_mail", args))
+        return captured
+
+    def test_defaults_probe_and_leave_hosts_to_the_logs(self, monkeypatch):
+        got = self._call(monkeypatch, {})
+        assert got["script"] == "mac-mail.sh"
+        assert got["hosts"] is None and got["log_dir"] is None
+        assert got["no_probe"] is False
+
+    def test_hosts_log_dir_and_probe_off(self, monkeypatch):
+        got = self._call(
+            monkeypatch,
+            {
+                "hosts": ["imap.example.com:993", "smtp.example.com"],
+                "log_dir": "/tmp/mail-logs",
+                "probe": False,
+            },
+        )
+        assert got["hosts"] == "imap.example.com:993,smtp.example.com"
+        assert got["log_dir"] == "/tmp/mail-logs"
+        assert got["no_probe"] is True
+
+    def test_flag_like_host_is_refused(self, monkeypatch):
+        import pytest
+
+        with pytest.raises(Exception, match="Invalid host"):
+            self._call(monkeypatch, {"hosts": ["-oProxyCommand=id"]})

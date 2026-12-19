@@ -43,7 +43,8 @@ no Python required:
 - `mac-cpu-memory.sh` — CPU usage, memory pressure, swap, thermal throttling.
 - `mac-disk-health.sh` — free space on the boot data volume, SMART status, Time Machine state.
 - `mac-network.sh` — interfaces, routes, DNS, connectivity, listening ports, HTTP latency, DNS-tamper/proxy/ARP checks.
-- `mac-network-addons.sh` — third-party network/security add-ons (Little Snitch, LuLu, KnockKnock, Mac Monitor, dnscrypt-proxy).
+- `mac-network-addons.sh` — third-party network/security add-ons (Little Snitch, LuLu, KnockKnock, Mac Monitor, dnscrypt-proxy), plus system extensions stuck waiting to uninstall on reboot or loaded in two versions.
+- `mac-mail.sh` — why Mail cannot reach its servers: Connection Doctor logs (never connected / TLS failed / login rejected / OK), port, TLS and DNS probes with hard timeouts, local port-block detection, network filters. Prints no log content.
 - `mac-crashes.sh` — crash/hang trends: repeat offenders, panics, OOM kills, hang reports (.ips/.diag and legacy .crash).
 - `mac-battery.sh` — battery health, cycle count, charging state and history.
 - `mac-startup-items.sh` — launch agents/daemons, startup services, persistence code-signing spot-check (`--assess`); login items with `--login-items` (raises an Automation prompt).
@@ -86,7 +87,7 @@ crash report takes well under a second.
 
 ## Tools
 
-The server exposes 19 tools. Each diagnostic tool returns `status`
+The server exposes 20 tools. Each diagnostic tool returns `status`
 (`ok`/`info`/`warn`/`crit`/`incomplete`/`error`), a machine-readable
 `findings` list, and the prose `report` (or pass `include_report: false` for
 low-token multi-tool sweeps). Check findings first; read the report for
@@ -110,7 +111,8 @@ against the previous run and adds a `delta` key
 | `investigate_cpu_memory` | CPU usage, memory pressure | no |
 | `investigate_disk` | SMART status, free space | no |
 | `investigate_network` | Connectivity, DNS, routing, DNS-tamper checks | no |
-| `check_network_addons` | Third-party tools (Little Snitch, KnockKnock, …): presence, state, conflicts | no |
+| `check_network_addons` | Third-party tools (Little Snitch, KnockKnock, …): presence, state, conflicts, stuck system extensions | no |
+| `investigate_mail` | Why Mail cannot reach its servers: Connection Doctor logs, port/TLS/DNS probes, local port blocks | no |
 | `investigate_crashes` | App crash/hang trends, panics, OOM kills | no |
 | `investigate_battery` | Battery health, cycle count | no |
 | `investigate_startup_items` | Launch agents and daemons, with code-signing assessment | no |
@@ -125,9 +127,22 @@ against the previous run and adds a `delta` key
 
 All read-only tools carry `readOnlyHint` annotations so clients can
 auto-approve them safely. `quick_health_check`, `investigate_network`,
-`check_software_updates`, `inspect_node_packages`, and `update_node_packages`
-also set `openWorldHint` — they contact public hosts (ping, DNS, HTTPS,
-Apple's update catalog, or package registries).
+`investigate_mail`, `check_software_updates`, `inspect_node_packages`, and
+`update_node_packages` also set `openWorldHint` — they contact public hosts
+(ping, DNS, HTTPS, mail servers, Apple's update catalog, or package
+registries).
+
+`investigate_mail` reads Mail's Connection Doctor logs, which hold
+credentials and mail content. It returns host names, ports, timestamps,
+counts and reply codes only — never a log line. The log folder is inside
+Mail's app container, so the first call can raise a macOS privacy prompt;
+`probe: false` analyses the logs without contacting any host. Its probes run
+as `nc`/`openssl`, which a per-app firewall may treat differently from Mail:
+with Little Snitch or LuLu active, a block that only the probes see is a
+WARN; without one, or when Mail's own log confirms it, it is CRIT. A log
+older than a day is history: a block seen only there is a WARN too. TLS
+probes verify the certificate chain, and the host name only where the
+system `openssl` supports it.
 
 ### Mutation guard
 
@@ -228,6 +243,8 @@ Guided multi-tool workflows shipped with the server: `diagnose_slow_mac`,
 ./mac_diagnostics_mcp/scripts/mac-disk-health.sh
 ./mac_diagnostics_mcp/scripts/mac-network.sh
 ./mac_diagnostics_mcp/scripts/mac-network-addons.sh
+./mac_diagnostics_mcp/scripts/mac-mail.sh
+./mac_diagnostics_mcp/scripts/mac-mail.sh --no-probe --hosts imap.example.com:993,smtp.example.com
 ./mac_diagnostics_mcp/scripts/mac-security.sh
 ./mac_diagnostics_mcp/scripts/mac-backup.sh
 ./mac_diagnostics_mcp/scripts/mac-storage.sh

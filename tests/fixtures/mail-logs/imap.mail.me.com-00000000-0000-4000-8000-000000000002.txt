@@ -1,0 +1,13 @@
+INITIATING CONNECTION Dec 18 07:29:21.433 host:imap.mail.me.com -- port:993 -- socket:0x0 -- thread:0x792156e000
+
+INITIATING CONNECTION Dec 18 07:34:22.685 host:imap.mail.me.com -- port:993 -- socket:0x0 -- thread:0x792156f500
+
+INITIATING CONNECTION Dec 18 07:39:22.665 host:imap.mail.me.com -- port:993 -- socket:0x0 -- thread:0x792156e800
+
+INITIATING CONNECTION Dec 18 07:42:24.355 host:imap.mail.me.com -- port:993 -- socket:0x0 -- thread:0x792156e800
+
+INITIATING CONNECTION Dec 18 07:43:29.972 host:imap.mail.me.com -- port:993 -- socket:0x0 -- thread:0x791f7249c0
+
+INITIATING CONNECTION Dec 18 07:48:25.666 host:imap.mail.me.com -- port:993 -- socket:0x0 -- thread:0x792156c240
+
+INITIATING CONNECTION Dec 18 07:53:26.975 host:imap.mail.me.com -- port:993 -- socket:0x0 -- thread:0x792156c240
