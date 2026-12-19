@@ -65,9 +65,7 @@ emit_findings() {
     finding INFO security "Gatekeeper assessments are enabled"
   fi
 
-  local xv
-  xv=$(grep -oE '^XPROTECT_VERSION: .+' "$report_file" | head -1 | cut -d' ' -f2- || true)
-  [[ -n "$xv" ]] && finding INFO security "XProtect definitions version: $xv"
+  emit_xprotect_findings "$report_file" "check_software_updates"
 
   if grep -qi '^FIREWALL_STATE: .*disabled' "$report_file"; then
     finding WARN network "application firewall is disabled"
@@ -158,14 +156,16 @@ check_findings_fixture
 init_report "mac-security" "macOS Security Audit Report"
 
 # shellcheck disable=SC2016
-run "Core system protection (FileVault / SIP / Gatekeeper / XProtect)" \
+run "Core system protection (FileVault / SIP / Gatekeeper)" \
   bash -c '
     echo "FILEVAULT: $(fdesetup status 2>/dev/null || echo unknown)"
     echo "SIP: $(csrutil status 2>/dev/null || echo unknown)"
     echo "GATEKEEPER: $(spctl --status 2>/dev/null || echo unknown)"
-    xv=$(defaults read /Library/Apple/System/Library/CoreServices/XProtect.bundle/Contents/Info CFBundleShortVersionString 2>/dev/null || echo unknown)
-    echo "XPROTECT_VERSION: $xv"
   '
+
+# Active and legacy XProtect copies: see XPROTECT_VERSIONS_CMD in lib-common.sh.
+run "XProtect definition versions (active and legacy copies)" \
+  bash -c "$XPROTECT_VERSIONS_CMD"
 
 # shellcheck disable=SC2016
 run "Application firewall" \

@@ -15,6 +15,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`triage` routes** for mail symptoms (`mail`, `email`, `imap`, `smtp`, `inbox`, `connection doctor`) to `investigate_mail`, and `extension` / `network filter` to `check_network_addons`.
 
 ### Fixed
+- `security_audit` reported the XProtect version of the legacy bundle in `/Library/Apple`, which Software Update fills, instead of the active copy in `/var/protected` that XProtect scans with on macOS 15+. The two differ whenever iCloud has not yet delivered the version Software Update installed (a forced `sudo xprotect update` on that Mac answered "already up to date"): one Mac showed 5380 in `security_audit` while `check_software_updates` (which already read the active copy for its age, since 0.8.0) warned that the definitions were 27 days old. Both tools now read both copies through the shared `XPROTECT_VERSIONS_CMD` / `emit_xprotect_findings`, report the active version, and WARN when the legacy bundle is newer. A test keeps every other script from reading the legacy bundle's version directly.
+- `investigate_mail` returned a pass-looking result when it checked no mail server: with Mail's log folder unreadable (a privacy prompt) and no `hosts`, it probed nothing and reported only an INFO "could not read". A run that checked no server, because there were no logs and no hosts, probes were off, or the probes returned nothing, now ends in a WARN that names the way out (`hosts` or `probe=true`).
 - The MCP server now reports the package version as `serverInfo.version`. It passed no version to FastMCP, so clients saw FastMCP's own version instead (an 0.8.1 install with FastMCP 4.2.10 reported `4.2.10`).
 
 ## [0.8.1] — 2026-12-18

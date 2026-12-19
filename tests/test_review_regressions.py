@@ -942,3 +942,135 @@ def test_no_script_emits_pasteable_sudo_in_finding_calls():
         if not line.lstrip().startswith("#") and sudo_finding.search(line)
     ]
     assert not offenders, offenders
+
+
+# --- XProtect: the active copy, not the legacy bundle ------------------------
+# 2026-12-19: security_audit reported 5380 from the legacy bundle in
+# /Library/Apple while XProtect scanned with 5377 from /var/protected
+# (`xprotect version`); check_software_updates already read the active copy
+# for its age (PR #12), so the two tools disagreed. Both now report both.
+
+XPROTECT_SCRIPTS = ("mac-security.sh", "mac-software-update.sh")
+
+
+@pytest.mark.parametrize("script", XPROTECT_SCRIPTS)
+def test_xprotect_reports_the_active_copy_and_a_stuck_icloud_update(script, tmp_path):
+    report = "XPROTECT_ACTIVE_VERSION: 5377\nXPROTECT_LEGACY_VERSION: 5380\n"
+    findings = _fixture_findings(script, report, tmp_path)
+    infos = [
+        d for d in _details(findings, "INFO") if "XProtect definitions version" in d
+    ]
+    assert infos == [
+        "XProtect definitions version: 5377 (the active copy XProtect scans with)"
+    ]
+    assert not any("5380" in d for d in _details(findings, "INFO"))
+    (warn,) = [d for d in _details(findings, "WARN") if "XProtect is scanning" in d]
+    assert "5377" in warn and "5380" in warn
+
+
+@pytest.mark.parametrize("script", XPROTECT_SCRIPTS)
+@pytest.mark.parametrize("legacy", ["5377", "5370", "unknown"])
+def test_xprotect_no_warning_when_the_active_copy_is_current(script, legacy, tmp_path):
+    report = f"XPROTECT_ACTIVE_VERSION: 5377\nXPROTECT_LEGACY_VERSION: {legacy}\n"
+    findings = _fixture_findings(script, report, tmp_path)
+    assert not any("XProtect is scanning" in d for d in _details(findings))
+    assert any("5377 (the active copy" in d for d in _details(findings, "INFO"))
+
+
+@pytest.mark.parametrize("script", XPROTECT_SCRIPTS)
+def test_xprotect_falls_back_to_the_legacy_bundle_before_macos_15(script, tmp_path):
+    report = "XPROTECT_ACTIVE_VERSION: unknown\nXPROTECT_LEGACY_VERSION: 5280\n"
+    findings = _fixture_findings(script, report, tmp_path)
+    (info,) = [
+        d for d in _details(findings, "INFO") if "XProtect definitions version" in d
+    ]
+    assert "5280 (legacy bundle" in info
+    assert not [d for d in _details(findings, "WARN") if "XProtect is scanning" in d]
+
+
+def _xprotect_versions(
+    tmp_path: Path, json_out: str | None, text_out: str | None, legacy: str
+) -> dict:
+    """Run XPROTECT_VERSIONS_CMD with stub `xprotect` and `defaults` commands.
+
+    The `xprotect` stub shadows /usr/bin/xprotect and answers only the exact
+    calls the command is meant to make: `version --json`, then `version`.
+    None for an output means that call fails with no output (a macOS without
+    `--json`, or without the command at all).
+    """
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+
+    def answer(out: str | None) -> str:
+        return "exit 64" if out is None else f"printf '%s\\n' '{out}'"
+
+    stub = bindir / "xprotect"
+    stub.write_text(
+        "#!/bin/bash\n"
+        f'if [[ "$*" == "version --json" ]]; then {answer(json_out)}\n'
+        f'elif [[ "$*" == "version" ]]; then {answer(text_out)}\n'
+        "else exit 2; fi\n"
+    )
+    stub.chmod(0o755)
+    stub = bindir / "defaults"
+    stub.write_text(f"#!/bin/bash\nprintf '%s\\n' '{legacy}'\n")
+    stub.chmod(0o755)
+    path = f"{bindir}:/usr/bin:/bin"
+    res = _bash_lib(
+        'PATH="$P" bash -c "$XPROTECT_VERSIONS_CMD"', env={**os.environ, "P": path}
+    )
+    assert res.returncode == 0, res.stderr
+    pairs = (line.split(": ", 1) for line in res.stdout.splitlines())
+    return dict(pairs)
+
+
+@pytest.mark.parametrize(
+    "json_out",
+    [
+        '{"xprotect_bundle_version":"5377","xprotect_bundle_install_date":'
+        '"2026-11-21T18:31:11Z"}',
+        '{ "xprotect_bundle_install_date" : "2026-11-21T18:31:11Z", '
+        '"xprotect_bundle_version" : "5377" }',
+        '{"xprotect_bundle_version": 5377}',
+    ],
+    ids=["real-output", "spaced-reordered", "unquoted-number"],
+)
+def test_xprotect_versions_cmd_reads_both_copies(tmp_path, json_out):
+    out = _xprotect_versions(tmp_path, json_out, None, "5380")
+    assert out == {"XPROTECT_ACTIVE_VERSION": "5377", "XPROTECT_LEGACY_VERSION": "5380"}
+
+
+def test_xprotect_versions_cmd_falls_back_to_the_text_form(tmp_path):
+    text = "Version: 5377 Installed: 2026-11-21 18:31:11 +0000"
+    out = _xprotect_versions(tmp_path, None, text, "5380")
+    assert out["XPROTECT_ACTIVE_VERSION"] == "5377"
+
+
+def test_xprotect_versions_cmd_without_the_xprotect_command(tmp_path):
+    out = _xprotect_versions(tmp_path, None, None, "garbage; rm -rf /")
+    assert out == {
+        "XPROTECT_ACTIVE_VERSION": "unknown",
+        "XPROTECT_LEGACY_VERSION": "unknown",
+    }
+
+
+@pytest.mark.parametrize("script", XPROTECT_SCRIPTS)
+def test_xprotect_unreadable_is_reported_not_silent(script, tmp_path):
+    report = "XPROTECT_LEGACY_VERSION: unknown\nXPROTECT_ACTIVE_VERSION: unknown\n"
+    findings = _fixture_findings(script, report, tmp_path)
+    infos = [d for d in _details(findings, "INFO") if "XProtect definitions" in d]
+    assert infos == [
+        "XProtect definitions version: unknown (neither copy could be read)"
+    ]
+
+
+def test_only_the_shared_command_reads_the_legacy_xprotect_bundle():
+    # The legacy bundle's version alone reads as current while XProtect scans
+    # with an older active copy: every reader goes through the shared command.
+    legacy = "XProtect.bundle/Contents/Info CFBundleShortVersionString"
+    readers = sorted(
+        p.name
+        for p in SCRIPTS_DIR.glob("*.sh")
+        if legacy in p.read_text(encoding="utf-8")
+    )
+    assert readers == ["lib-common.sh"]

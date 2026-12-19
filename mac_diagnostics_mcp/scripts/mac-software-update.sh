@@ -70,6 +70,8 @@ emit_findings() {
     finding WARN security "automatic installation of critical security updates (XProtect etc.) is disabled"
   fi
 
+  emit_xprotect_findings "$report_file"
+
   xage=$(get_metric_int XPROTECT_AGE_DAYS "$report_file")
   if [[ "$xage" =~ ^[0-9]+$ ]]; then
     if (( xage > 14 )); then
@@ -182,6 +184,10 @@ run "XProtect definition freshness" \
       echo "XPROTECT_AGE_DAYS: unknown"
     fi
   '
+
+# Active and legacy XProtect copies: see XPROTECT_VERSIONS_CMD in lib-common.sh.
+run "XProtect definition versions (active and legacy copies)" \
+  bash -c "$XPROTECT_VERSIONS_CMD"
 
 collect_jobs
 finish_report

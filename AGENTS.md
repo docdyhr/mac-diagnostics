@@ -89,7 +89,7 @@ script its own source as `$ ` lines and requires identical findings.
 
 Shared emitters in `lib-findings.sh` replace per-script copies:
 `emit_memory_findings`, `emit_thermal_findings`, `emit_persistence_findings`,
-`emit_sysext_findings` (each takes the report and an optional suggest hint). Text from plists or
+`emit_sysext_findings`, `emit_xprotect_findings` (each takes the report and an optional suggest hint). Text from plists or
 other attacker-controllable sources goes through `sanitize_finding_text`
 before it lands in a finding, and findings never contain a pasteable `sudo`
 command.
@@ -118,6 +118,11 @@ compute them before launching jobs.
 - `THERMAL_STATE_CMD` — one-shot thermal snapshot (`pmset -g therm` plus the
   thermal-pressure level for Apple Silicon). Never use `pmset -g thermlog`:
   it streams until killed.
+- `XPROTECT_VERSIONS_CMD` — the active XProtect copy (`xprotect version`,
+  `/var/protected`, what XProtect scans with on macOS 15+) and the legacy
+  `/Library/Apple` bundle Software Update fills, as `XPROTECT_ACTIVE_VERSION`
+  / `XPROTECT_LEGACY_VERSION`. Never report the legacy version alone: it
+  reads as current while XProtect scans with an older active copy.
 - `KEEP_AWAKE_PS_CMD` / `NON_APPLE_LAUNCHCTL_CMD` — process listings print
   `comm` only, never argv (command lines carry tokens).
 - These are strings for `run ... bash -c "$VAR"`: `run` executes an external
