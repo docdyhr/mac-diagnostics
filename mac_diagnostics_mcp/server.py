@@ -8,6 +8,8 @@ from mac_diagnostics_mcp.runner import (
     SCRIPT_TIMEOUT_SECS,
     DiagnosticResult,
     run_diagnostic_structured,
+    validate_log_dir,
+    validate_mail_hosts,
 )
 from mac_diagnostics_mcp.state import HistoryResult, get_history
 from mac_diagnostics_mcp.triage import TriageResult, triage_plan
@@ -68,6 +70,7 @@ _TOOL_TO_SCRIPT: dict[str, str] = {
     "investigate_disk": "mac-disk-health.sh",
     "investigate_network": "mac-network.sh",
     "check_network_addons": "mac-network-addons.sh",
+    "investigate_mail": "mac-mail.sh",
     "investigate_crashes": "mac-crashes.sh",
     "investigate_battery": "mac-battery.sh",
     "investigate_startup_items": "mac-startup-items.sh",
@@ -259,7 +262,10 @@ def check_network_addons(
     osquery, dnscrypt-proxy). Reports presence, versions, running state,
     Little Snitch network and Endpoint Security (BPF) extension states,
     Mac Monitor Security Extension state (live ES telemetry), Apple
-    eslogger availability, and DNS-encryption path conflicts. Everything
+    eslogger availability, and DNS-encryption path conflicts. Also warns
+    about stuck system extensions: one waiting to uninstall on reboot, or
+    one bundle loaded in two versions (an upgraded network filter whose old
+    version lingers can block connections until the Mac restarts). Everything
     is read-only and feature-detected — absent tools are skipped
     explicitly, and root-gated data (Little Snitch CLI export, traffic
     log, eslogger/macmonitor capture) is reported with the manual sudo
@@ -275,6 +281,56 @@ def check_network_addons(
     return run_diagnostic_structured(
         "mac-network-addons.sh",
         deep=deep,
+        compare_last=compare_last,
+        include_report=include_report,
+    )
+
+
+@mcp.tool(annotations=READ_ONLY_OPEN_WORLD)
+def investigate_mail(
+    hosts: list[str] | None = None,
+    log_dir: str | None = None,
+    probe: bool = True,
+    compare_last: bool = False,
+    include_report: bool = True,
+) -> DiagnosticResult:
+    """Diagnose why Apple Mail cannot reach its mail servers.
+
+    Cross-checks three sources. (1) Mail's Connection Doctor logs: each
+    host:port is classified never connected / TLS failed / login rejected /
+    OK. (2) Active probes with hard timeouts: TCP to 993, 143, 587 and 465
+    plus 443 as a control, TLS handshakes on 993/465 and STARTTLS on 587,
+    and system DNS vs 1.1.1.1. (3) Local network filters: Little Snitch,
+    LuLu, VPN, proxy and stuck system extensions, reported when connections
+    fail. When two or more unrelated providers fail on one port while other
+    ports work, the finding is CRIT "local block on port N" — a filter or
+    firewall on this Mac or network, not the provider or DNS.
+
+    Read-only: it never enables logging or changes Mail settings. Log
+    content is never returned — only host names, ports, timestamps, counts
+    and reply codes; the logs themselves hold credentials and mail. Without
+    logs an INFO finding explains how to turn Connection Doctor logging on.
+    The default log folder is inside Mail's app container, so the first call
+    can raise a macOS privacy prompt. Probes run as nc/openssl: a per-app
+    filter in alert mode may prompt for them, and with Little Snitch or LuLu
+    active a block that only the probes see is WARN, not CRIT. A block seen
+    only in a log older than a day is WARN as well.
+
+    Args:
+        hosts: Mail servers to check, as "host" or "host:port" (at most 8).
+            Default: the hosts named by the log files
+        log_dir: Folder holding Mail connection logs. Default: Mail's
+            Connection Doctor log folder
+        probe: Run the active port, TLS and DNS probes (set False to analyse
+            the logs only, contacting no outside host)
+        compare_last: Diff findings against the previous run with the same parameters
+        include_report: Include the full prose report (set False for low-token sweeps)
+    """
+    return run_diagnostic_structured(
+        "mac-mail.sh",
+        hosts=validate_mail_hosts(hosts),
+        log_dir=validate_log_dir(log_dir),
+        no_probe=not probe,
         compare_last=compare_last,
         include_report=include_report,
     )

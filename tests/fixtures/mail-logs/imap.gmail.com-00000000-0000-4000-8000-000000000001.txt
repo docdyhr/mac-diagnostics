@@ -1,0 +1,13 @@
+INITIATING CONNECTION Dec 18 07:27:21.402 host:imap.gmail.com -- port:993 -- socket:0x0 -- thread:0x791f73ca00
+
+INITIATING CONNECTION Dec 18 07:34:22.676 host:imap.gmail.com -- port:993 -- socket:0x0 -- thread:0x792156f740
+
+INITIATING CONNECTION Dec 18 07:39:22.665 host:imap.gmail.com -- port:993 -- socket:0x0 -- thread:0x792156e900
+
+INITIATING CONNECTION Dec 18 07:43:25.529 host:imap.gmail.com -- port:993 -- socket:0x0 -- thread:0x791f73d300
+
+INITIATING CONNECTION Dec 18 07:43:29.973 host:imap.gmail.com -- port:993 -- socket:0x0 -- thread:0x792156d6c0
+
+INITIATING CONNECTION Dec 18 07:46:25.659 host:imap.gmail.com -- port:993 -- socket:0x0 -- thread:0x791f73d300
+
+INITIATING CONNECTION Dec 18 07:53:26.976 host:imap.gmail.com -- port:993 -- socket:0x0 -- thread:0x792156d100

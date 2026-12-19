@@ -88,8 +88,8 @@ rather than matching prose; `tests/test_review_regressions.py` feeds every
 script its own source as `$ ` lines and requires identical findings.
 
 Shared emitters in `lib-findings.sh` replace per-script copies:
-`emit_memory_findings`, `emit_thermal_findings`, `emit_persistence_findings`
-(each takes the report and an optional suggest hint). Text from plists or
+`emit_memory_findings`, `emit_thermal_findings`, `emit_persistence_findings`,
+`emit_sysext_findings` (each takes the report and an optional suggest hint). Text from plists or
 other attacker-controllable sources goes through `sanitize_finding_text`
 before it lands in a finding, and findings never contain a pasteable `sudo`
 command.
@@ -123,6 +123,10 @@ compute them before launching jobs.
 - These are strings for `run ... bash -c "$VAR"`: `run` executes an external
   command, so shell functions are not visible inside it — compute values with
   functions first and pass them in.
+- `parse_sysext_list` / `sysext_markers` / `uptime_days` — `systemextensionsctl
+  list` as `SYSEXT_ITEM|PENDING|DUP` markers plus `UPTIME_DAYS`, for
+  `emit_sysext_findings`. Shell functions: call them directly, write the
+  result to a file under `$JOBS_DIR`, and add it with `append_job_section`.
 
 ### Things to know
 
@@ -152,14 +156,33 @@ compute them before launching jobs.
   three guards when touching that tool. An apply run shares one 135s budget
   (`step_timeout`); a step that does not fit is skipped and reported.
 - **Open-world tools** (`quick_health_check`, `investigate_network`,
-  `check_software_updates`, `inspect_node_packages`, `update_node_packages`)
+  `investigate_mail`, `check_software_updates`, `inspect_node_packages`,
+  `update_node_packages`)
   carry `openWorldHint=True` — keep the hint true for any tool that contacts
   outside hosts.
+- **Mail logs are never quoted.** `mac-mail.sh` reads Connection Doctor logs
+  that hold credentials and message bodies. Its parser prints a closed
+  vocabulary (host, port, timestamp, counts, status word, whitelisted reply
+  code) and nothing copied from a content line — keep it that way rather
+  than adding a "redacted excerpt"; `tests/test_mail.py` feeds it secrets
+  and asserts none come back. Its probes are bounded twice (the tool's own
+  connect timeout plus `run_with_timeout`), because a network filter can
+  hold a connection open, and they run as `nc`/`openssl`, not as Mail: a
+  block only the probes see, with a per-app filter active, is WARN, never
+  the CRIT "local block" finding. Known limits, by design: a header line
+  is bound to the host in its file name, so mail content can only forge
+  events for that same host; log timestamps carry no year (display and
+  short differences only — age comes from the file mtime, and a log older
+  than a day never yields CRIT on its own); the system LibreSSL has no
+  `-verify_hostname`, so there the TLS probe checks the chain only.
 - **Privacy prompts are opt-in.** Anything that can raise a macOS TCC or
   Automation prompt (app containers in `mac-storage.sh`, System Events login
   items in `mac-startup-items.sh`) runs only behind an explicit flag
   (`--deep`, `--login-items`), because an unanswered prompt blocks until the
-  timeout.
+  timeout. The one exception is `mac-mail.sh`: reading Mail's log folder is
+  the tool's purpose, so calling it is the opt-in; the read is bounded
+  (`run_with_timeout`) and an unanswered prompt ends as the INFO
+  "could not read" finding.
 - **Report folders: Desktop for humans, ephemeral temp dir for agents.** In
   `--stdout` mode scripts write to a `mktemp -d` dir that `lib-common.sh`
   cleans up on exit; without it they write a timestamped folder on
@@ -178,7 +201,9 @@ compute them before launching jobs.
   interface and suggest-hint tool names + parameters (`tests/test_server.py`),
   fixture-driven script findings + `lib-assess.sh`
   (`tests/test_scripts_findings.py`), per-defect regressions and lib-common
-  helpers (`tests/test_review_regressions.py`), and pin parity — ruff in
+  helpers (`tests/test_review_regressions.py`), `investigate_mail` and the
+  stuck-system-extension check against anonymised fixtures
+  (`tests/test_mail.py`, `tests/fixtures/`), and pin parity — ruff in
   `pyproject.toml` vs `.pre-commit-config.yaml`, SHA-pinned actions
   (`tests/test_project_config.py`) — alongside `bash -n`, shellcheck, and the
   CI smoke job (runtime < 90s and FINDING grammar per script).

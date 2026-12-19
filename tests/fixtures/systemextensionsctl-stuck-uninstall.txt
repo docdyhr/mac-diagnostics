@@ -1,0 +1,10 @@
+5 extension(s)
+--- com.apple.system_extension.network_extension (Go to 'System Settings > General > Login Items & Extensions > Network Extensions' to modify these system extension(s))
+enabled	active	teamID	bundleID (version)	name	[state]
+		MLZF7K7B5R	at.obdev.littlesnitch.networkextension (6.6/6600)	Little Snitch Network Extension	[terminated waiting to uninstall on reboot]
+*	*	MLZF7K7B5R	at.obdev.littlesnitch.networkextension (7.0/8100)	Little Snitch Network Extension	[activated enabled]
+--- com.apple.system_extension.endpoint_security (Go to 'System Settings > General > Login Items & Extensions > Endpoint Security Extensions' to modify these system extension(s))
+enabled	active	teamID	bundleID (version)	name	[state]
+*	*	MLZF7K7B5R	at.obdev.littlesnitch.endpointsecurity (7.0/8100)	Little Snitch Endpoint Security	[activated enabled]
+*	*	VBG97UB4TA	com.objective-see.taskexplorer.extension (3.1.0/3.1.0)	TaskExplorer Extension	[activated enabled]
+*	*	4HMJQ7V3SX	com.swiftlydetecting.agent.securityextension (3.3.0/0)	Mac Monitor Security Extension	[activated enabled]

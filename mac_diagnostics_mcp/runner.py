@@ -37,6 +37,11 @@ _TIME_ARG_RE = re.compile(
     r"\A(?:\d+[smhd]|\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?)\Z"
 )
 
+# investigate_mail hosts: "host" or "host:port". The leading alphanumeric
+# keeps an entry from ever reading as a command-line flag to nc/openssl/dig.
+_MAIL_HOST_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9.-]{0,252}(?::\d{1,5})?\Z")
+MAX_MAIL_HOSTS = 8
+
 _SEVERITY_RANK = {"INFO": 0, "WARN": 1, "CRIT": 2}
 
 # GUI MCP hosts (Claude Desktop, Cursor, Windsurf) inherit launchd's minimal
@@ -77,6 +82,35 @@ def validate_time_arg(name: str, value: str | None) -> str | None:
             "or timestamp 'YYYY-MM-DD[ HH:MM[:SS]]'."
         )
     return cleaned
+
+
+def validate_mail_hosts(hosts: list[str] | None) -> str | None:
+    """Validate investigate_mail's hosts and join them for the --hosts flag."""
+    if not hosts:
+        return None
+    if len(hosts) > MAX_MAIL_HOSTS:
+        raise ValueError(
+            f"Too many hosts ({len(hosts)}); pass at most {MAX_MAIL_HOSTS}."
+        )
+    cleaned = []
+    for entry in hosts:
+        value = entry.strip() if isinstance(entry, str) else ""
+        if not _MAIL_HOST_RE.match(value):
+            raise ValueError(
+                f"Invalid host {entry!r}; expected 'host' or 'host:port', "
+                "e.g. 'imap.example.com:993'."
+            )
+        cleaned.append(value.lower())
+    return ",".join(cleaned)
+
+
+def validate_log_dir(log_dir: str | None) -> str | None:
+    """Reject a log_dir that could not be a single filesystem path."""
+    if log_dir is None:
+        return None
+    if not log_dir.strip() or any(ord(ch) < 32 for ch in log_dir):
+        raise ValueError(f"Invalid log_dir={log_dir!r}; expected a folder path.")
+    return log_dir
 
 
 def _build_env() -> dict[str, str]:
