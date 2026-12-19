@@ -108,5 +108,11 @@ jobs:
               echo "$bad"
               exit 1
             fi
+            bad_checks=$(grep '^CHECK:' "$out" | grep -vE '^CHECK:(OK|ISSUE|UNKNOWN|SKIPPED):[a-z][a-z0-9_-]*(: .+)?$' || true)
+            if [[ -n "$bad_checks" ]]; then
+              echo "::error::$name: malformed CHECK line(s):"
+              echo "$bad_checks"
+              exit 1
+            fi
             rm -f "$out" "$err"
           done

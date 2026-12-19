@@ -31,6 +31,15 @@ FINDING_RE = re.compile(
     re.MULTILINE,
 )
 
+# Per-check collection coverage, emitted by lib-common.sh. `ok` means the
+# collection command ran, not that the domain is healthy; findings remain the
+# health interface. A run with no usable checks is incomplete, while older
+# scripts with no CHECK lines retain their existing status behavior.
+CHECK_RE = re.compile(
+    r"^CHECK:(OK|ISSUE|UNKNOWN|SKIPPED):([a-z][a-z0-9_-]*)(?:: (.*))?$",
+    re.MULTILINE,
+)
+
 # Validated before passing to scripts: relative windows ("30m", "12h", "7d")
 # or local timestamps ("2026-05-21", "2026-05-21 22:00", "2026-05-21 22:00:00").
 _TIME_ARG_RE = re.compile(
@@ -55,6 +64,20 @@ _FALLBACK_PATH_DIRS = (
 )
 
 
+class CheckResult(TypedDict):
+    name: str
+    result: str
+    reason: NotRequired[str]
+
+
+class CoverageSummary(TypedDict):
+    total: int
+    ok: int
+    issue: int
+    unknown: int
+    skipped: int
+
+
 class DiagnosticResult(TypedDict):
     script: str
     status: str
@@ -62,6 +85,8 @@ class DiagnosticResult(TypedDict):
     truncated: bool
     failed: bool
     findings: list[Finding]
+    checks: list[CheckResult]
+    coverage: CoverageSummary
     report: str
     delta: NotRequired[Delta]
 
@@ -177,6 +202,49 @@ def extract_findings(output: str) -> list[Finding]:
     return findings
 
 
+def extract_checks(output: str) -> list[CheckResult]:
+    """Pull per-check coverage lines out of a report.
+
+    Results are `ok`, `issue`, `unknown`, or `skipped`. Only `ok` and `issue`
+    count as usable evidence for deciding whether a run assessed anything.
+    Malformed lines are ignored, matching the findings parser's behavior.
+    """
+    checks: list[CheckResult] = []
+    for m in CHECK_RE.finditer(output):
+        check: CheckResult = {
+            "name": m.group(2),
+            "result": m.group(1).lower(),
+        }
+        reason = (m.group(3) or "").strip()
+        if reason:
+            check["reason"] = reason
+        checks.append(check)
+    return checks
+
+
+def summarize_coverage(checks: list[CheckResult]) -> CoverageSummary:
+    """Count check outcomes without conflating them with finding severity."""
+    summary: CoverageSummary = {
+        "total": len(checks),
+        "ok": 0,
+        "issue": 0,
+        "unknown": 0,
+        "skipped": 0,
+    }
+    for check in checks:
+        result = check["result"]
+        if result in ("ok", "issue", "unknown", "skipped"):
+            summary[result] += 1
+    return summary
+
+
+def coverage_is_incomplete(checks: list[CheckResult]) -> bool:
+    """True when CHECK-aware output contains no usable probe evidence."""
+    return bool(checks) and not any(
+        check["result"] in ("ok", "issue") for check in checks
+    )
+
+
 def worst_severity(findings: list[Finding]) -> str:
     """Overall status for a set of findings: ok / info / warn / crit."""
     if not findings:
@@ -283,10 +351,12 @@ def run_diagnostic_structured(script_name: str, **kwargs) -> DiagnosticResult:
     findings against the previous run with identical parameters and adds a
     `delta` key — see mac_diagnostics_mcp/state.py and
     docs/baselines-design.md. Complete runs are recorded so a baseline always
-    exists for the next comparison; timed-out or truncated runs report status
-    `incomplete`, and a script that exited non-zero reports `error` with its
-    partial report (in both cases unless a WARN/CRIT finding was already
-    captured). None of these are ever recorded as baselines.
+    exists for the next comparison; timed-out, truncated, or entirely
+    unassessed CHECK-aware runs report `incomplete` unless WARN/CRIT findings
+    take precedence, and a script that exited non-zero reports `error` with
+    its partial report under the same severity precedence. None of these
+    partial runs are recorded as baselines. `checks` and `coverage` expose
+    per-probe evidence independently of finding severity.
     """
     compare_last = bool(kwargs.pop("compare_last", False))
     include_report = bool(kwargs.pop("include_report", True))
@@ -297,11 +367,13 @@ def run_diagnostic_structured(script_name: str, **kwargs) -> DiagnosticResult:
         script_name, _timeout=timeout, **kwargs
     )
     findings = extract_findings(report)
+    checks = extract_checks(report)
+    incomplete_coverage = coverage_is_incomplete(checks)
 
     status = worst_severity(findings)
     if failed and status in ("ok", "info"):
         status = "error"
-    elif (timed_out or truncated) and status in ("ok", "info"):
+    elif (timed_out or truncated or incomplete_coverage) and status in ("ok", "info"):
         status = "incomplete"
 
     result: DiagnosticResult = {
@@ -311,19 +383,24 @@ def run_diagnostic_structured(script_name: str, **kwargs) -> DiagnosticResult:
         "truncated": truncated,
         "failed": failed,
         "findings": findings,
+        "checks": checks,
+        "coverage": summarize_coverage(checks),
         "report": report if include_report else "",
     }
     params = dict(kwargs)
-    partial = timed_out or truncated or failed
+    partial = timed_out or truncated or failed or incomplete_coverage
     if compare_last and partial:
         # Findings a partial run never reached would all diff as "resolved".
         result["delta"] = {
-            "error": "partial run (timed out, truncated or failed) — delta skipped"
+            "error": (
+                "partial or unassessed run (timeout, truncation, failure, "
+                "or no usable checks) — delta skipped"
+            )
         }
     elif compare_last:
         delta = state.compute_delta(script_name, params, status, findings)
         if delta is not None:
             result["delta"] = delta
-    if record_state and not (timed_out or truncated or failed):
+    if record_state and not partial:
         state.record_run(script_name, params, status, findings)
     return result

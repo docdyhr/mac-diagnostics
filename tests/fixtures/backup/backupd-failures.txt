@@ -1,0 +1,5 @@
+Filtering the log data using "process == \"backupd\""
+2026-12-19 10:00:00 backupd[123]: Backup failed with error; private path /Users/fixture/PrivateData and URL https://fixture-user:fixture-password@example.invalid/backup
+2026-12-19 10:01:00 backupd[123]: Retry will be scheduled
+2026-12-19 10:02:00 backupd[123]: Failed to mount backup destination
+2026-12-19 10:03:00 backupd[123]: Backup completed successfully

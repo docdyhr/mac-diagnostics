@@ -26,7 +26,10 @@ mcp = FastMCP(
     instructions=(
         "Run macOS diagnostic scripts. Each tool returns a structured result: "
         "check `status` and `findings` first (deterministic, machine-readable); "
-        "the full prose `report` is included for details (pass include_report=False "
+        "`checks` and `coverage` show which probes ran, were skipped, or returned "
+        "unknown evidence (an `ok` check means collection ran, not that the domain "
+        "is healthy). The full prose `report` is included for details "
+        "(pass include_report=False "
         "during multi-tool sweeps to save context tokens, then re-run specific "
         "tools with include_report=True if prose detail is needed). Start with "
         "quick_health_check for an overview, or triage for plain-language symptoms. "
@@ -126,7 +129,9 @@ def quick_health_check(
     """Fast macOS health snapshot (CPU, memory, disk, network, sleep, battery).
 
     Completes in under 30 seconds. Run this first to find which area needs deeper
-    investigation.
+    investigation. Process listings contain executable names only, never argv.
+    A failed ping is ICMP-only WARN with an investigate_network suggestion, not
+    proof of a general outage.
 
     Args:
         compare_last: Diff findings against the previous run with the same parameters
@@ -183,7 +188,7 @@ def investigate_cpu_memory(
 ) -> DiagnosticResult:
     """Diagnose high CPU usage, memory pressure, and swap activity.
     Collects top processes, vm_stat, memory pressure level, and thermal throttling
-    events.
+    events. Top-process listings contain executable names only, never argv.
 
     The expensive unified-log checks run only when a cheap trigger fires
     (memory pressure, swap in use, active thermal throttling) or deep=True;
@@ -230,11 +235,14 @@ def investigate_disk(
 def investigate_network(
     compare_last: bool = False, include_report: bool = True
 ) -> DiagnosticResult:
-    """Test network connectivity, DNS resolution, routing, and interface configuration.
-    Runs ping tests, nslookup, and an HTTP latency check to apple.com, plus
-    native DNS-tamper checks: cross-resolver answer comparison (default
-    resolver vs 1.1.1.1 vs the macOS resolver stack), DHCP vs manual vs
-    effective DNS config, /etc/hosts overrides, proxy/PAC detection,
+    """Test layered connectivity, DNS resolution, routing, and interface configuration.
+    Classifies default interface/link/IP, ICMP, direct TCP 443, and HTTPS
+    separately. ICMP loss alone is not a general outage: successful HTTPS
+    overrides ping-only CRIT, failed curl requests are explicit, and general
+    connectivity CRIT requires corroborating transport failure. Also runs
+    nslookup and native DNS-tamper checks: cross-resolver answer comparison
+    (default resolver vs 1.1.1.1 vs the macOS resolver stack), DHCP vs manual
+    vs effective DNS config, /etc/hosts overrides, proxy/PAC detection,
     configuration profiles, ARP duplicate-MAC and gateway identity, and
     process-attributed connections (lsof). Native macOS tools only;
     third-party integrations (Little Snitch, KnockKnock) live in
@@ -449,20 +457,27 @@ def security_audit(
 
 @mcp.tool(annotations=READ_ONLY)
 def backup_audit(
-    compare_last: bool = False, include_report: bool = True
+    deep: bool = False, compare_last: bool = False, include_report: bool = True
 ) -> DiagnosticResult:
-    """Audit Time Machine backup health.
+    """Audit Time Machine configuration and backup freshness without overclaiming.
 
-    Checks destination configured (CRIT if none), automatic backups enabled,
-    last successful backup age (WARN >3 days, CRIT >7 days), whether a backup
-    is running now, and local snapshot usage.
+    Checks destination configuration, automatic backups, latest backup age
+    (WARN >3 days, CRIT >7 days), whether a backup is running, local snapshots,
+    currently mounted destination reachability/free space, and presence of
+    common third-party backup products. No mount or server login is attempted.
+    Missing Time Machine configuration never means every backup method is absent.
+    Product presence is installation evidence only, not proof of configuration
+    or freshness; latestbackup metadata does not prove a restore works.
 
     Args:
+        deep: Force a bounded 24-hour backupd failure-event scan; otherwise it
+            runs only for stale, missing, unmounted, or unreadable backup evidence
         compare_last: Diff findings against the previous run with the same parameters
         include_report: Include the full prose report (set False for low-token sweeps)
     """
     return run_diagnostic_structured(
         "mac-backup.sh",
+        deep=deep,
         compare_last=compare_last,
         include_report=include_report,
     )
@@ -626,6 +641,8 @@ def update_node_packages(
                     ),
                 }
             ],
+            "checks": [],
+            "coverage": {"total": 0, "ok": 0, "issue": 0, "unknown": 0, "skipped": 0},
             "report": (
                 "REFUSED: apply=True would modify the system (brew/npm/pip "
                 f"upgrades), but this server was started without "

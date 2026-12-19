@@ -1,0 +1,1 @@
+log: Unable to access unified logs: Operation not permitted

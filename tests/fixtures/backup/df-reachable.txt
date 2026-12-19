@@ -1,0 +1,2 @@
+Filesystem   1024-blocks      Used Available Capacity  Mounted on
+/dev/disk9s1   209715200 104857600 104857600    51%    /Volumes/ExampleBackup

@@ -12,6 +12,43 @@ REPORT=""
 JOB_FILES=()
 JOB_PIDS=()
 
+# Machine-readable per-check coverage. `ok` means the collection command ran;
+# it is not a health verdict (findings carry those). `unknown` means the probe
+# failed or timed out, so its domain was not assessed. Scripts with richer
+# semantic checks may also emit ISSUE directly through check_result.
+#
+#   CHECK:OK:run_disk_free_space
+#   CHECK:UNKNOWN:run_disk_free_space: command exited 1
+#   CHECK:SKIPPED:run_deep_log_check: no trigger; use --deep to force
+#
+# Names are normalized to stable lowercase snake_case. Reasons are flattened
+# and sanitized because scripts may include data read from the system.
+_check_slug() {
+  local slug
+  slug=$(printf '%s' "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C tr -cs 'a-z0-9_' '_' | sed -E 's/^_+//; s/_+$//')
+  if [[ -z "$slug" ]]; then
+    slug=check
+  elif [[ "${slug:0:1}" =~ [^a-z] ]]; then
+    slug="check_$slug"
+  fi
+  printf '%s' "$slug"
+}
+
+check_result() {
+  local result="$1" title="$2" reason="${3:-}" name
+  case "$result" in
+    OK|ISSUE|UNKNOWN|SKIPPED) ;;
+    *) echo "Invalid check result: $result" >&2; return 1 ;;
+  esac
+  name=$(_check_slug "$title")
+  reason=$(printf '%s' "$reason" | LC_ALL=C tr '\r\n\t' '   ' | LC_ALL=C tr -c '[:alnum:] ._/+@,:;(){}~=-' '?')
+  if [[ -n "$reason" ]]; then
+    printf 'CHECK:%s:%s: %s\n' "$result" "$name" "$reason"
+  else
+    printf 'CHECK:%s:%s\n' "$result" "$name"
+  fi
+}
+
 section() {
   echo
   echo "============================================================"
@@ -354,6 +391,9 @@ run() {
     rm -f "$raw"
     if (( rc != 0 )); then
       echo "Command timed out or failed: $*"
+      check_result UNKNOWN "run_$title" "command exited $rc"
+    else
+      check_result OK "run_$title"
     fi
     exit 0
   ) > "$outfile" &

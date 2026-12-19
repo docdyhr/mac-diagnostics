@@ -51,7 +51,7 @@ emit_findings() {
   emit_memory_findings "$report_file" "investigate_cpu_memory(since=\"1h\")"
 
   if grep -q '^NETWORK_PING: UNREACHABLE' "$report_file"; then
-    finding --suggest "investigate_network" CRIT network "no outbound connectivity (ping 1.1.1.1 failed)"
+    finding --suggest "investigate_network" WARN network "ICMP unreachable to 1.1.1.1 — general connectivity unconfirmed; run layered TCP/HTTPS checks"
   fi
 
   local crashes_found
@@ -99,7 +99,7 @@ run --timeout 15 "CPU / memory / network / disk summary" \
   bash -c "top -l 1 -s 0 | grep -E 'CPU usage:|PhysMem:|Networks:|Disks:'"
 
 run --timeout 15 "Top 10 processes by CPU" \
-  bash -c "ps -arcwwwxo 'pid %cpu %mem command' 2>/dev/null | head -11"
+  bash -c "ps -arcwwwxo 'pid %cpu %mem comm' 2>/dev/null | head -11"
 
 run --timeout 15 "Memory pressure" memory_pressure
 

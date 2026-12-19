@@ -1,0 +1,2 @@
+PING 1.1.1.1 (1.1.1.1): 56 data bytes
+4 Pakete gesendet, 0 Pakete empfangen, 100% Paketverlust

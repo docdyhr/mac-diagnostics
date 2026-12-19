@@ -111,14 +111,14 @@ run "CPU usage snapshot (3 samples, top 20 processes)" \
 # shellcheck disable=SC2016
 run "Top 20 processes by CPU right now" \
   bash -c '
-    out=$(ps -arcwwwxo "pid %cpu %mem command" 2>/dev/null | head -21 || true)
+    out=$(ps -arcwwwxo "pid %cpu %mem comm" 2>/dev/null | head -21 || true)
     echo "$out"
     top_row=$(echo "$out" | awk "NR==2 {pct=\$2; sub(/\\..*/, \"\", pct); \$1=\$2=\$3=\"\"; sub(/^ +/, \"\"); print pct, \$0}")
     [[ -n "$top_row" ]] && echo "TOP_CPU_PROC: $top_row"
   '
 
 run "Top 20 processes by memory right now" \
-  bash -c "ps -amcwwwxo 'pid %mem rss command' 2>/dev/null | head -21"
+  bash -c "ps -amcwwwxo 'pid %mem rss comm' 2>/dev/null | head -21"
 
 append_job_section "Memory pressure status" "memory_pressure" "$MEMP_RAW"
 run "Virtual memory statistics" vm_stat

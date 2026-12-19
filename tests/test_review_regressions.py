@@ -20,6 +20,7 @@ from mac_diagnostics_mcp import state
 from mac_diagnostics_mcp.runner import (
     MAX_OUTPUT_BYTES,
     SCRIPTS_DIR,
+    extract_checks,
     extract_findings,
     run_diagnostic,
     run_diagnostic_structured,
@@ -58,8 +59,12 @@ def _bash_lib(snippet: str, env: dict | None = None) -> subprocess.CompletedProc
     )
 
 
-def _details(findings, severity=None):
-    return [f["detail"] for f in findings if severity in (None, f["severity"])]
+def _details(findings, severity=None, domain=None):
+    return [
+        f["detail"]
+        for f in findings
+        if severity in (None, f["severity"]) and domain in (None, f["domain"])
+    ]
 
 
 # --- The whole class: command text must never feed findings -------------
@@ -109,6 +114,61 @@ finish_report
     findings = extract_findings(res.stdout)
     assert "needle seen" not in _details(findings)
     assert "data seen" in _details(findings)
+    checks = extract_checks(res.stdout)
+    assert {c["name"]: c["result"] for c in checks} == {
+        "run_fallback_only": "ok",
+        "run_multi_line": "ok",
+    }
+
+
+def test_run_emits_unknown_for_failed_command_and_check_result_sanitizes(tmp_path):
+    script = tmp_path / "mac-probe.sh"
+    script.write_text(
+        f"""#!/bin/bash
+set -euo pipefail
+source "{SCRIPTS_DIR}/lib-findings.sh"
+source "{SCRIPTS_DIR}/lib-common.sh"
+STDOUT_MODE=1
+emit_findings() {{ :; }}
+init_report mac-probe "macOS Probe Report"
+run "Broken Probe" bash -c 'exit 7'
+collect_jobs
+check_result UNKNOWN $'Manual\\nProbe' $'bad\\nreason' >> "$REPORT"
+finish_report
+"""
+    )
+    res = subprocess.run(
+        ["/bin/bash", str(script)], capture_output=True, text=True, timeout=30
+    )
+    assert res.returncode == 0
+    assert extract_checks(res.stdout) == [
+        {
+            "name": "run_broken_probe",
+            "result": "unknown",
+            "reason": "command exited 7",
+        },
+        {
+            "name": "manual_probe",
+            "result": "unknown",
+            "reason": "bad reason",
+        },
+    ]
+
+
+def test_print_skipped_checks_emits_machine_readable_skip():
+    res = _bash_lib(
+        f'source "{SCRIPTS_DIR}/lib-findings.sh"\n'
+        "skip_check 'Deep Log Check'\n"
+        "print_skipped_checks"
+    )
+    assert res.returncode == 0
+    assert extract_checks(res.stdout) == [
+        {
+            "name": "run_deep_log_check",
+            "result": "skipped",
+            "reason": "no trigger; use --deep to force",
+        }
+    ]
 
 
 def test_echo_command_prefixes_every_line_of_a_multiline_command():
@@ -138,7 +198,18 @@ def test_disk_health_backup_finding_keys_on_marker_not_fallback_text(tmp_path):
         for d in _details(_fixture_findings("mac-disk-health.sh", configured, tmp_path))
     )
     none = _fixture_findings("mac-disk-health.sh", "TM_DESTINATION: none\n", tmp_path)
-    assert any("no Time Machine destination" in d for d in _details(none, "WARN"))
+    warning = _details(none, "WARN", "backup")
+    assert any("no Time Machine destination" in d for d in warning)
+    assert any("other backup methods were not assessed" in d for d in warning)
+    assert not any("data is not being backed up" in d for d in warning)
+
+    unknown = _fixture_findings(
+        "mac-disk-health.sh", "TM_DESTINATION: unknown\n", tmp_path
+    )
+    assert any(
+        "destination configuration could not be determined" in d
+        for d in _details(unknown, "WARN", "backup")
+    )
 
 
 def test_storage_reports_skipped_containers(tmp_path):
@@ -162,6 +233,80 @@ def test_backup_unreadable_latest_is_warned_not_silent(tmp_path):
     assert any("could not be read" in d for d in _details(findings, "WARN"))
 
 
+def test_backup_no_time_machine_does_not_claim_all_data_is_unprotected(tmp_path):
+    report = (
+        "DESTINATION: none\nBACKUP_PRODUCT_COUNT: 0\nRESTOREABILITY: not_assessed\n"
+    )
+    findings = _fixture_findings("mac-backup.sh", report, tmp_path)
+    crit = _details(findings, "CRIT", "backup")
+    assert len(crit) == 1
+    assert "Time Machine backups cannot run" in crit[0]
+    assert "overall backup coverage is unknown" in crit[0]
+    assert "data is not being backed up" not in crit[0]
+    assert any(
+        "restoreability: not_assessed" in d
+        for d in _details(findings, "INFO", "backup")
+    )
+
+
+def test_backup_third_party_presence_is_not_treated_as_configured(tmp_path):
+    report = "\n".join(
+        [
+            "DESTINATION: none",
+            "BACKUP_PRODUCT: Carbon Copy Cloner",
+            "BACKUP_PRODUCT_COUNT: 1",
+            "DESTINATION_REACHABILITY: not_assessed",
+            "RESTOREABILITY: not_assessed",
+        ]
+    )
+    findings = _fixture_findings("mac-backup.sh", report, tmp_path)
+    assert not _details(findings, "CRIT", "backup")
+    assert any(
+        "third-party backup software is present" in d
+        and "overall backup coverage is unknown" in d
+        for d in _details(findings, "WARN", "backup")
+    )
+    assert any(
+        "Carbon Copy Cloner" in d and "installation only" in d
+        for d in _details(findings, "INFO", "backup")
+    )
+    assert any(
+        "reachability and available space: not_assessed" in d
+        for d in _details(findings, "INFO", "backup")
+    )
+
+
+def test_backup_latestbackup_age_does_not_imply_restoreability(tmp_path):
+    report = "\n".join(
+        [
+            "DESTINATION: MyDisk",
+            "LAST_BACKUP: /Volumes/MyDisk/2026-12-18-101010.backup",
+            "LAST_BACKUP_AGE_DAYS: 1",
+            "RESTOREABILITY: not_assessed",
+        ]
+    )
+    findings = _fixture_findings("mac-backup.sh", report, tmp_path)
+    assert any(
+        "latest Time Machine backup is 1 day(s) old" in d
+        for d in _details(findings, "INFO", "backup")
+    )
+    assert not any("last successful" in d for d in _details(findings))
+    assert any(
+        "do not prove that files can be restored" in d
+        for d in _details(findings, "INFO", "backup")
+    )
+
+
+def test_backup_unknown_destination_and_snapshots_are_not_none(tmp_path):
+    report = "DESTINATION: unknown\nLOCAL_SNAPSHOTS: unknown\n"
+    findings = _fixture_findings("mac-backup.sh", report, tmp_path)
+    assert not _details(findings, "CRIT", "backup")
+    warn = _details(findings, "WARN", "backup")
+    assert any("destination configuration could not be determined" in d for d in warn)
+    assert any("local Time Machine snapshots could not be read" in d for d in warn)
+    assert not any("no local Time Machine snapshots" in d for d in _details(findings))
+
+
 FAKE_TMUTIL = """#!/bin/sh
 case "$1" in
   destinationinfo) echo "Name          : Disk"; echo "Mount Point   : /Volumes/Disk" ;;
@@ -181,7 +326,21 @@ def test_backup_script_parses_real_tmutil_shapes(tmp_path):
     fake = bindir / "tmutil"
     fake.write_text(FAKE_TMUTIL)
     fake.chmod(0o755)
-    env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"}
+    # The missing fixture mount triggers the new failure-log probe; keep the
+    # test hermetic instead of querying this machine's unified logs.
+    fake_log = bindir / "log"
+    fake_log.write_text(
+        "#!/bin/sh\n"
+        "printf '%s\\n' '2026-12-19 backupd: Backup completed successfully'\n"
+    )
+    fake_log.chmod(0o755)
+    ccc = tmp_path / "Applications" / "Carbon Copy Cloner.app"
+    ccc.mkdir(parents=True)
+    env = {
+        **os.environ,
+        "HOME": str(tmp_path),
+        "PATH": f"{bindir}:{os.environ['PATH']}",
+    }
     res = subprocess.run(
         ["/bin/bash", str(SCRIPTS_DIR / "mac-backup.sh"), "--stdout"],
         env=env,
@@ -190,9 +349,19 @@ def test_backup_script_parses_real_tmutil_shapes(tmp_path):
         timeout=30,
     )
     assert "BACKUP_RUNNING: yes" in res.stdout
+    assert "BACKUP_PRODUCT: Carbon Copy Cloner" in res.stdout
+    assert "RESTOREABILITY: not_assessed" in res.stdout
     assert re.search(r"^LAST_BACKUP_AGE_DAYS: [0-9]+$", res.stdout, re.M)
     findings = extract_findings(res.stdout)
     assert any("running right now" in d for d in _details(findings, "INFO"))
+    assert any(
+        "Carbon Copy Cloner" in d and "installation only" in d
+        for d in _details(findings, "INFO", "backup")
+    )
+    assert any(
+        "restoreability: not_assessed" in d
+        for d in _details(findings, "INFO", "backup")
+    )
 
 
 # --- Node ----------------------------------------------------------------
@@ -375,6 +544,118 @@ def test_assess_cache_lookup_is_exact_not_substring(tmp_path):
 # --- Network / software update / sleep / thermal / MCP -------------------
 
 
+def _network_ping_report(loss_1111: str, loss_8888: str, *markers: str) -> str:
+    received_1111 = 0 if loss_1111.startswith("100") else 4
+    received_8888 = 0 if loss_8888.startswith("100") else 4
+    return "\n".join(
+        [
+            "Connectivity: ping 1.1.1.1 (4 packets)",
+            f"4 packets transmitted, {received_1111} packets received, "
+            f"{loss_1111} packet loss",
+            "Connectivity: ping 8.8.8.8 (4 packets)",
+            f"4 packets transmitted, {received_8888} packets received, "
+            f"{loss_8888} packet loss",
+            *markers,
+        ]
+    )
+
+
+def test_network_https_success_overrides_double_icmp_loss(tmp_path):
+    report = _network_ping_report(
+        "100.0%",
+        "100.0%",
+        "TCP_443_RESULT: failed",
+        "HTTPS_RESULT: completed",
+        "HTTPS_HTTP_CODE: 200",
+    )
+    findings = _fixture_findings("mac-network.sh", report, tmp_path)
+    assert not _details(findings, "CRIT", "network")
+    assert any(
+        "ICMP filtering, not a general outage" in d
+        for d in _details(findings, "INFO", "network")
+    )
+    assert any(
+        "HTTPS request to apple.com succeeded (HTTP 200)" in d
+        for d in _details(findings, "INFO", "network")
+    )
+    assert any(
+        "TCP probe" in d and "although HTTPS succeeded" in d
+        for d in _details(findings, "WARN", "network")
+    )
+
+
+def test_network_all_three_layers_fail_produces_one_corroborated_crit(tmp_path):
+    report = _network_ping_report(
+        "100.0%",
+        "100.0%",
+        "TCP_443_RESULT: failed",
+        "HTTPS_RESULT: failed",
+        "HTTPS_CURL_EXIT: 28",
+    )
+    findings = _fixture_findings("mac-network.sh", report, tmp_path)
+    crit = _details(findings, "CRIT", "network")
+    assert len(crit) == 1
+    assert "ICMP unreachable" in crit[0]
+    assert "TCP apple.com:443 failed" in crit[0]
+    assert "HTTPS failed (curl exit 28)" in crit[0]
+    assert not any(
+        "general connectivity unconfirmed" in d
+        for d in _details(findings, "WARN", "network")
+    )
+
+
+def test_network_double_icmp_and_https_failure_without_tcp_is_not_crit(tmp_path):
+    report = _network_ping_report(
+        "100.0%",
+        "100.0%",
+        "HTTPS_RESULT: failed",
+        "HTTPS_CURL_EXIT: 6",
+    )
+    findings = _fixture_findings("mac-network.sh", report, tmp_path)
+    assert not _details(findings, "CRIT", "network")
+    assert any(
+        "TCP 443 was not assessed" in d and "general connectivity unconfirmed" in d
+        for d in _details(findings, "WARN", "network")
+    )
+
+
+def test_network_double_icmp_loss_alone_is_unknown_not_offline(tmp_path):
+    report = _network_ping_report("100.0%", "100.0%")
+    findings = _fixture_findings("mac-network.sh", report, tmp_path)
+    assert not _details(findings, "CRIT", "network")
+    assert any(
+        "TCP/HTTPS corroboration unavailable" in d
+        and "general connectivity unknown" in d
+        for d in _details(findings, "WARN", "network")
+    )
+
+
+def test_network_curl_failure_is_explicit_and_not_http_000(tmp_path):
+    report = _network_ping_report(
+        "0.0%",
+        "0.0%",
+        "HTTPS_RESULT: failed",
+        "HTTPS_CURL_EXIT: 28",
+        "HTTP 000 — total 10.000s",
+    )
+    findings = _fixture_findings("mac-network.sh", report, tmp_path)
+    assert not _details(findings, "CRIT", "network")
+    assert any(
+        "HTTPS request to apple.com failed (curl exit 28)" in d
+        for d in _details(findings, "WARN", "network")
+    )
+    assert not any("HTTP 000" in d for d in _details(findings))
+
+
+def test_network_interface_link_and_ip_are_classified_separately(tmp_path):
+    report = "NET_INTERFACE: en0\nNET_LINK: active\nNET_IP: no\n"
+    findings = _fixture_findings("mac-network.sh", report, tmp_path)
+    assert any(
+        "en0 has no IP address" in d for d in _details(findings, "WARN", "network")
+    )
+    assert not any("link is down" in d for d in _details(findings))
+
+
 def test_network_one_target_dark_is_filtering_not_unstable(tmp_path):
     report = "\n".join(
         [
@@ -388,6 +669,20 @@ def test_network_one_target_dark_is_filtering_not_unstable(tmp_path):
     warn = _details(findings, "WARN")
     assert any("filtering" in d for d in warn)
     assert not any("unstable link" in d for d in warn)
+
+
+def test_quick_health_ping_loss_is_not_a_general_outage(tmp_path):
+    findings = _fixture_findings(
+        "mac-quick-health.sh", "NETWORK_PING: UNREACHABLE\n", tmp_path
+    )
+    assert not _details(findings, "CRIT", "network")
+    warnings = [
+        f for f in findings if f["severity"] == "WARN" and f["domain"] == "network"
+    ]
+    assert len(warnings) == 1
+    assert "ICMP unreachable" in warnings[0]["detail"]
+    assert "general connectivity unconfirmed" in warnings[0]["detail"]
+    assert warnings[0]["suggestion"] == "investigate_network"
 
 
 def test_software_update_failed_check_is_not_up_to_date(tmp_path):
@@ -487,7 +782,30 @@ def test_mcp_redaction_headers_and_no_over_redaction(tmp_path):
 
 def test_no_script_prints_full_process_argv():
     """Full command lines carry tokens; listings must use comm only."""
-    argv_forms = re.compile(r"ps\s+(aux|-ef|-[a-z]*o[^|]*\bargs\b)|pgrep\s+-[a-z]*l")
+    argv_forms = re.compile(
+        r"\bps\s+(?:aux[a-z]*(?=\s|$)|-ef(?=\s|$)|[^|;&]*\b(?:args|command)\b)"
+        r"|\bpgrep\s+[^|;&]*-[a-z]*l(?=\s|$)"
+    )
+    dangerous_examples = (
+        "ps aux",
+        "ps auxwww | head",
+        "ps -ef",
+        "ps -axo pid,args",
+        "ps -arcwwwxo 'pid %cpu %mem command'",
+        "ps -A -o command",
+        "pgrep -l Safari",
+        "pgrep -fl Safari",
+        "pgrep -f -l Safari",
+    )
+    for line in dangerous_examples:
+        assert argv_forms.search(line), f"scanner missed: {line}"
+    for line in (
+        "ps -axo pid=,comm= | head",
+        "pgrep -x Safari",
+        "command -v node",
+    ):
+        assert not argv_forms.search(line), f"false positive: {line}"
+
     offenders = [
         f"{p.name}:{n}"
         for p in sorted(SCRIPTS_DIR.glob("*.sh"))
@@ -495,8 +813,35 @@ def test_no_script_prints_full_process_argv():
         if not line.lstrip().startswith("#") and argv_forms.search(line)
     ]
     assert not offenders, offenders
-    res = _bash_lib('bash -c "$KEEP_AWAKE_PS_CMD" | head -3')
-    assert res.returncode == 0
+
+    secret = "MAC_DIAG_SECRET_ARGV"
+    proc = subprocess.Popen(
+        [
+            "/bin/bash",
+            "-c",
+            "exec /bin/bash -c 'while :; do :; done' \"$0\"",
+            secret,
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        time.sleep(0.2)
+        direct = _bash_lib(f"ps -axo pid=,comm= | grep -E 'bash|{secret}' | head -5")
+        assert direct.returncode == 0
+        assert "bash" in direct.stdout
+        assert secret not in direct.stdout
+        for command in (
+            'bash -c "$KEEP_AWAKE_PS_CMD" | head -20',
+            "ps -arcwwwxo 'pid %cpu %mem comm' 2>/dev/null | head -20",
+            "ps -amcwwwxo 'pid %mem rss comm' 2>/dev/null | head -20",
+        ):
+            res = _bash_lib(command)
+            assert res.returncode == 0
+            assert secret not in res.stdout
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)
 
 
 # --- lib-common helpers ---------------------------------------------------

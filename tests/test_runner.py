@@ -14,9 +14,12 @@ from mac_diagnostics_mcp.runner import (
     SCRIPTS_DIR,
     _build_env,
     _kill_process_tree,
+    coverage_is_incomplete,
+    extract_checks,
     extract_findings,
     run_diagnostic,
     run_diagnostic_structured,
+    summarize_coverage,
     validate_time_arg,
     worst_severity,
 )
@@ -276,6 +279,71 @@ class TestExtractFindings:
         ]
 
 
+class TestExtractChecks:
+    def test_parses_all_results_and_reasons(self):
+        output = (
+            "CHECK:OK:run_disk_free_space\n"
+            "CHECK:ISSUE:memory_pressure: sustained pressure\n"
+            "CHECK:UNKNOWN:run_wifi: command exited 1\n"
+            "CHECK:SKIPPED:run_deep_logs: no trigger; use --deep to force\n"
+        )
+        assert extract_checks(output) == [
+            {"name": "run_disk_free_space", "result": "ok"},
+            {
+                "name": "memory_pressure",
+                "result": "issue",
+                "reason": "sustained pressure",
+            },
+            {
+                "name": "run_wifi",
+                "result": "unknown",
+                "reason": "command exited 1",
+            },
+            {
+                "name": "run_deep_logs",
+                "result": "skipped",
+                "reason": "no trigger; use --deep to force",
+            },
+        ]
+
+    def test_ignores_malformed_lines_and_empty_reason(self):
+        output = (
+            "CHECK:PASS:run_bad: wrong result\n"
+            "CHECK:OK:9_bad: invalid name\n"
+            "CHECK:OK:run_good:   \n"
+            "CHECK:UNKNOWN:run_also_good\n"
+        )
+        assert extract_checks(output) == [
+            {"name": "run_good", "result": "ok"},
+            {"name": "run_also_good", "result": "unknown"},
+        ]
+
+    def test_summary_counts_outcomes(self):
+        checks = extract_checks(
+            "CHECK:OK:one\nCHECK:ISSUE:two\n"
+            "CHECK:UNKNOWN:three\nCHECK:SKIPPED:four\nCHECK:OK:five\n"
+        )
+        assert summarize_coverage(checks) == {
+            "total": 5,
+            "ok": 2,
+            "issue": 1,
+            "unknown": 1,
+            "skipped": 1,
+        }
+
+    @pytest.mark.parametrize(
+        ("output", "expected"),
+        [
+            ("", False),
+            ("CHECK:SKIPPED:one\nCHECK:UNKNOWN:two\n", True),
+            ("CHECK:OK:one\nCHECK:UNKNOWN:two\n", False),
+            ("CHECK:ISSUE:one\nCHECK:SKIPPED:two\n", False),
+        ],
+    )
+    def test_incomplete_only_when_no_usable_evidence(self, output, expected):
+        assert coverage_is_incomplete(extract_checks(output)) is expected
+
+
 class TestState:
     """State recording and delta computation (docs/baselines-design.md)."""
 
@@ -531,6 +599,97 @@ class TestRunDiagnosticStructured:
             {"severity": "WARN", "domain": "disk", "detail": "/ is 90% full"}
         ]
         assert "report text" in result["report"]
+        assert result["checks"] == []
+        assert result["coverage"] == {
+            "total": 0,
+            "ok": 0,
+            "issue": 0,
+            "unknown": 0,
+            "skipped": 0,
+        }
+
+    def test_all_unknown_checks_mark_incomplete_and_skip_baseline(self):
+        out = "CHECK:UNKNOWN:run_disk: command exited 1\nCHECK:SKIPPED:run_deep\n"
+        with (
+            patch(f"{RUNNER}.Path.exists", return_value=True),
+            patch(f"{RUNNER}.subprocess.Popen", return_value=self._fake_proc(out)),
+        ):
+            result = run_diagnostic_structured(
+                "mac-quick-health.sh", compare_last=True, include_report=False
+            )
+
+        assert result["status"] == "incomplete"
+        assert result["coverage"]["unknown"] == 1
+        assert result["coverage"]["skipped"] == 1
+        assert result["delta"] == {
+            "error": (
+                "partial or unassessed run (timeout, truncation, failure, "
+                "or no usable checks) — delta skipped"
+            )
+        }
+        assert result["report"] == ""
+        assert state.load_runs("mac-quick-health.sh") == []
+
+    def test_mixed_coverage_keeps_severity_and_records_baseline(self):
+        out = (
+            "CHECK:OK:run_disk\nCHECK:UNKNOWN:run_wifi: denied\n"
+            "FINDING:INFO:disk: boot data volume is 40% full\n"
+        )
+        with (
+            patch(f"{RUNNER}.Path.exists", return_value=True),
+            patch(f"{RUNNER}.subprocess.Popen", return_value=self._fake_proc(out)),
+        ):
+            result = run_diagnostic_structured("mac-quick-health.sh")
+
+        assert result["status"] == "info"
+        assert result["coverage"] == {
+            "total": 2,
+            "ok": 1,
+            "issue": 0,
+            "unknown": 1,
+            "skipped": 0,
+        }
+        assert len(state.load_runs("mac-quick-health.sh")) == 1
+
+    def test_warn_precedes_incomplete_coverage_but_baseline_is_skipped(self):
+        out = (
+            "CHECK:UNKNOWN:run_network: command exited 1\n"
+            "FINDING:WARN:network: connectivity could not be verified\n"
+        )
+        with (
+            patch(f"{RUNNER}.Path.exists", return_value=True),
+            patch(f"{RUNNER}.subprocess.Popen", return_value=self._fake_proc(out)),
+        ):
+            result = run_diagnostic_structured("mac-quick-health.sh")
+
+        assert result["status"] == "warn"
+        assert result["coverage"]["unknown"] == 1
+        assert state.load_runs("mac-quick-health.sh") == []
+
+    def test_issue_is_usable_coverage(self):
+        out = "CHECK:ISSUE:memory_pressure: sustained pressure\n"
+        with (
+            patch(f"{RUNNER}.Path.exists", return_value=True),
+            patch(f"{RUNNER}.subprocess.Popen", return_value=self._fake_proc(out)),
+        ):
+            result = run_diagnostic_structured("mac-quick-health.sh")
+
+        assert result["status"] != "incomplete"
+        assert result["coverage"]["issue"] == 1
+        assert len(state.load_runs("mac-quick-health.sh")) == 1
+
+    def test_legacy_report_without_checks_keeps_ok_status(self):
+        with (
+            patch(f"{RUNNER}.Path.exists", return_value=True),
+            patch(
+                f"{RUNNER}.subprocess.Popen",
+                return_value=self._fake_proc("ordinary legacy report\n"),
+            ),
+        ):
+            result = run_diagnostic_structured("mac-quick-health.sh")
+
+        assert result["status"] == "ok"
+        assert result["coverage"]["total"] == 0
 
     def test_timeout_marks_status_incomplete_and_skips_baseline_recording(self):
         class TimeoutProc:

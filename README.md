@@ -42,14 +42,14 @@ no Python required:
 - `mac-sleep-investigate.sh` — sleep blockers, wake reasons, dark wakes, always-awake processes.
 - `mac-cpu-memory.sh` — CPU usage, memory pressure, swap, thermal throttling.
 - `mac-disk-health.sh` — free space on the boot data volume, SMART status, Time Machine state.
-- `mac-network.sh` — interfaces, routes, DNS, connectivity, listening ports, HTTP latency, DNS-tamper/proxy/ARP checks.
+- `mac-network.sh` — layered interface/link/IP, ICMP, DNS, TCP 443 and HTTPS connectivity, routes, listening ports, DNS-tamper/proxy/ARP checks.
 - `mac-network-addons.sh` — third-party network/security add-ons (Little Snitch, LuLu, KnockKnock, Mac Monitor, dnscrypt-proxy), plus system extensions stuck waiting to uninstall on reboot or loaded in two versions.
 - `mac-mail.sh` — why Mail cannot reach its servers: Connection Doctor logs (never connected / TLS failed / login rejected / OK), port, TLS and DNS probes with hard timeouts, local port-block detection, network filters. Prints no log content.
 - `mac-crashes.sh` — crash/hang trends: repeat offenders, panics, OOM kills, hang reports (.ips/.diag and legacy .crash).
 - `mac-battery.sh` — battery health, cycle count, charging state and history.
 - `mac-startup-items.sh` — launch agents/daemons, startup services, persistence code-signing spot-check (`--assess`); login items with `--login-items` (raises an Automation prompt).
 - `mac-security.sh` — FileVault, SIP, Gatekeeper, XProtect, firewall, sharing services, account hygiene, persistence spot-check.
-- `mac-backup.sh` — Time Machine destination, last-backup age, snapshot usage.
+- `mac-backup.sh` — Time Machine configuration and latest-backup age, snapshots, and third-party backup product presence; reachability, free space, and restoreability are not assessed.
 - `mac-storage.sh` — what fills the disk: data-volume usage, local snapshots, heavyweight directories (Xcode, simulators, Docker, caches, iOS backups); app containers with `--deep`.
 - `mac-wifi.sh` — Wi-Fi RSSI, noise, SNR, channel, transmit rate.
 - `mac-software-update.sh` — pending macOS updates, auto-update settings, XProtect age.
@@ -60,6 +60,14 @@ Developer environment:
 - `mac-node-packages.sh` — Node.js/Bun installations, global packages, available updates.
 - `mac-node-update.sh` — apply npm/Bun updates (`--include-mcp-venvs` for Python MCP venvs).
 
+Network reachability is layer-specific: ICMP loss alone never proves a general
+outage. `mac-network.sh` cross-checks TCP 443 and HTTPS, reports curl failures
+explicitly, and reserves connectivity CRIT for corroborated transport failure.
+
+Backup findings are method-specific: no Time Machine destination does not rule
+out other backup products. `mac-backup.sh` treats third-party detection as
+installation evidence only and does not infer restoreability from backup age.
+
 ### Machine-readable findings
 
 Every report ends with one-line findings an agent can parse
@@ -67,7 +75,7 @@ deterministically:
 
 ```
 FINDING:WARN:disk: boot data volume is 92% full
-FINDING:CRIT:network: no outbound connectivity (ping 1.1.1.1 failed) [suggest: investigate_network]
+FINDING:INFO:network: HTTPS request to apple.com succeeded (HTTP 200)
 ```
 
 Severity is `INFO` / `WARN` / `CRIT`. An optional `[suggest: tool(args)]`
@@ -77,6 +85,25 @@ Findings are computed from normalized `KEY: value` lines, never from the
 echoed command text: every `$ <command>` line in the report is excluded
 before matching, so a fallback string inside a command cannot trigger a
 finding on its own.
+
+### Per-check coverage
+
+The shared command runner also emits additive coverage markers:
+
+```
+CHECK:OK:run_disk_free_space
+CHECK:UNKNOWN:run_wifi_probe: command exited 1
+CHECK:SKIPPED:run_deep_logs: no trigger; use --deep to force
+```
+
+The MCP server lifts these into `checks` and summarizes them in `coverage`
+(`total` / `ok` / `issue` / `unknown` / `skipped`). An `ok` check means its
+collection command ran — it is not a health verdict; findings carry severity.
+`unknown` means the probe did not produce evidence. When a CHECK-aware report
+has no usable `ok` or `issue` checks, status is `incomplete` unless a WARN/CRIT
+finding takes precedence, and the run is not recorded as a baseline. Mixed
+usable and unknown checks retain normal severity status. Reports without
+CHECK markers keep their legacy status behavior.
 
 ### Conditional-depth checks
 
@@ -89,12 +116,12 @@ crash report takes well under a second.
 
 The server exposes 20 tools. Each diagnostic tool returns `status`
 (`ok`/`info`/`warn`/`crit`/`incomplete`/`error`), a machine-readable
-`findings` list, and the prose `report` (or pass `include_report: false` for
-low-token multi-tool sweeps). Check findings first; read the report for
-detail. `incomplete` means the script hit its timeout or the output cap;
-`error` means it exited non-zero — in both cases the partial report and
-any findings it already produced are returned (`timed_out` / `truncated` /
-`failed` say which).
+`findings` list, per-probe `checks` plus a `coverage` summary, and the prose
+`report` (or pass `include_report: false` for low-token multi-tool sweeps).
+Check findings first; read the report for detail. `incomplete` means the script
+hit its timeout or output cap, or a CHECK-aware run produced no usable probe
+evidence; `error` means it exited non-zero. Partial reports and any findings
+already produced are returned (`timed_out` / `truncated` / `failed` say which).
 
 Every read-only tool accepts `compare_last: true` — diffs findings
 against the previous run and adds a `delta` key
@@ -117,7 +144,7 @@ against the previous run and adds a `delta` key
 | `investigate_battery` | Battery health, cycle count | no |
 | `investigate_startup_items` | Launch agents and daemons, with code-signing assessment | no |
 | `security_audit` | FileVault, SIP, firewall, sharing, persistence spot-check | no |
-| `backup_audit` | Time Machine destination, last-backup age, snapshots | no |
+| `backup_audit` | Time Machine freshness, mounted destination/free space, third-party presence (`deep` forces a bounded failure-event scan); restoreability not assessed | no |
 | `storage_breakdown` | What is consuming the boot data volume (`deep` adds app containers) | no |
 | `wifi_quality` | Wi-Fi RSSI, noise, SNR, channel, Tx rate | no |
 | `check_software_updates` | Pending macOS updates, auto-update settings, XProtect age | no |

@@ -1,0 +1,4 @@
+Backup session status:
+{
+    Running = 1;
+}

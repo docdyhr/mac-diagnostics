@@ -1,0 +1,1 @@
+tmutil: listlocalsnapshots: Operation not permitted
