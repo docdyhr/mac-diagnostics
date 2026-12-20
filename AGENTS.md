@@ -109,7 +109,11 @@ A probe that exits zero but could not read its datum prints
 `CHECK_STATE: unknown <reason>` (also `issue` / `skipped`) in its own output;
 `semantic_check_result` then reports that instead of `OK`, for `run()` jobs
 and `collect_backup_job` alike. The last declaration wins and a non-zero exit
-still overrides it. Use it whenever a normalizer can answer `unknown`.
+still overrides it. Use it whenever a normalizer can answer `unknown`; a job
+that reads several values names every unreadable one in a single line
+(`test_no_backup_probe_reports_ok_over_an_unknown_value` walks stubbed
+failing runs and fails where a backup probe prints `X: unknown` under an `ok`
+check; give a new marker a stub that fails it).
 `runner.extract_checks()` lifts these into `checks` and `coverage` in every
 structured result. `ok` means collection ran, not that the domain is healthy;
 findings still carry severity. A CHECK-aware run with no usable `ok`/`issue`

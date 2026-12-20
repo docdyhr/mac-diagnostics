@@ -678,6 +678,9 @@ def _backup_stub_env(tmp_path: Path, tmutil: str, df: str | None = None):
         "HOME": str(tmp_path),
         "PATH": f"{bindir}:{os.environ['PATH']}",
         "BACKUP_TEST_LOG_MARKER": str(log_marker),
+        # Never this Mac's own preferences: unreadable ones (no Full Disk
+        # Access) make the configuration check unknown.
+        "MAC_DIAG_TM_PREFS_DOMAIN": str(tmp_path / "prefs" / "com.apple.TimeMachine"),
     }
     return env, log_marker
 
