@@ -49,6 +49,32 @@ check_result() {
   fi
 }
 
+# Check line for a probe whose command exited 0. A probe that ran but could
+# not read its primary datum says so with a line in its own output:
+#
+#   CHECK_STATE: unknown <reason>     (also: issue <reason>, skipped <reason>)
+#
+# and the run-level check reports that instead of OK, so `coverage` can tell
+# "ran and read" from "ran and could not read". The last declaration wins;
+# without one the check is OK, as before. The line stays in the report.
+# Usage: semantic_check_result <title> <output file>
+semantic_check_result() {
+  local title="$1" file="$2" line state reason=""
+  line=$(grep -E '^CHECK_STATE: (unknown|issue|skipped)( |$)' "$file" 2>/dev/null | tail -1 || true)
+  if [[ -z "$line" ]]; then
+    check_result OK "run_$title"
+    return 0
+  fi
+  line=${line#CHECK_STATE: }
+  state=${line%% *}
+  [[ "$line" == *" "* ]] && reason=${line#* }
+  case "$state" in
+    unknown) check_result UNKNOWN "run_$title" "$reason" ;;
+    issue) check_result ISSUE "run_$title" "$reason" ;;
+    skipped) check_result SKIPPED "run_$title" "$reason" ;;
+  esac
+}
+
 section() {
   echo
   echo "============================================================"
@@ -116,10 +142,45 @@ check_findings_fixture() {
   fi
 }
 
+# One-line summary of a command: its first line, with the scripts directory
+# and $HOME shortened, cut at 160 characters, and a count of what was left
+# out. Used wherever a command is named outside the "$ " echo block.
+command_summary() {
+  local text="$1" first lines tilde='~' marker='<scripts>'
+  [[ -n "${SCRIPT_DIR:-}" ]] && text="${text//"$SCRIPT_DIR"/$marker}"
+  [[ -n "${HOME:-}" && "$HOME" != "/" ]] && text="${text//"$HOME"/$tilde}"
+  first="${text%%$'\n'*}"
+  lines=$(printf '%s\n' "$text" | wc -l | tr -d ' ')
+  if (( ${#first} > 160 )); then
+    local cut="${first:0:160}" rest=$(( ${#first} - 160 ))
+    # Under LC_ALL=C the cut counts bytes: drop a multi-byte character it
+    # split, or the report would no longer be valid UTF-8.
+    while [[ -n "$cut" && "${cut: -1}" == [$'\x80'-$'\xff'] ]]; do
+      cut="${cut%?}"
+    done
+    first="${cut}... (+${rest} chars)"
+  fi
+  if (( lines > 1 )); then
+    printf '%s<inline script, %s lines>\n' "$first" "$lines"
+  else
+    printf '%s\n' "$first"
+  fi
+}
+
 # Echo a command into the report with EVERY line prefixed "$ " — multi-line
 # `bash -c '...'` scripts included — so findings_view can drop all of it.
+#
+# In --stdout mode (the MCP server) only the one-line command_summary is
+# shown: the full `bash -c` body was most of a report, cost tokens on every
+# call, and ended with the local scripts path. MAC_DIAG_FULL_COMMANDS=1 puts
+# the full text back for debugging; Desktop and --out CLI reports always
+# carry it.
 echo_command() {
-  printf '%s\n' "$1" | sed 's/^/$ /'
+  if [[ "${STDOUT_MODE:-0}" -eq 1 && "${MAC_DIAG_FULL_COMMANDS:-0}" != "1" ]]; then
+    printf '$ %s\n' "$(command_summary "$1")"
+  else
+    printf '%s\n' "$1" | sed 's/^/$ /'
+  fi
 }
 
 # The report as emit_findings sees it: the "$ <command>" echo lines that
@@ -388,13 +449,15 @@ run() {
     run_with_timeout "$timeout_secs" "$@" >"$raw" 2>&1
     local rc=$?
     tail -n 400 "$raw"
-    rm -f "$raw"
     if (( rc != 0 )); then
-      echo "Command timed out or failed: $*"
+      # Summary only: the full text of a failed multi-line command would land
+      # in the report without the "$ " prefix, where findings can match it.
+      echo "Command timed out or failed: $(command_summary "$*")"
       check_result UNKNOWN "run_$title" "command exited $rc"
     else
-      check_result OK "run_$title"
+      semantic_check_result "$title" "$raw"
     fi
+    rm -f "$raw"
     exit 0
   ) > "$outfile" &
   JOB_PIDS+=("$!")

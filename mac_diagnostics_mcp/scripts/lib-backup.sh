@@ -2,6 +2,25 @@
 # lib-backup.sh — normalize raw tmutil output without turning read failures
 # into "none" or treating latest-backup metadata as restoreability evidence.
 
+# Class of a tmutil error message, from stdin. Only the class leaves this
+# file: the message itself can name destinations and paths.
+#   access_denied  Full Disk Access / permission refusal
+#   mount_failed   "Failed to mount (backup) destination" — which tmutil also
+#                  prints, with exit 0, when NO destination is configured, so
+#                  it is never evidence that one exists
+#   unparsed       anything else
+backup_classify_tmutil_error() {
+  local raw
+  raw=$(cat)
+  if grep -qiE 'full disk access|operation not permitted|permission denied|not authorized' <<< "$raw"; then
+    echo access_denied
+  elif grep -qi 'failed to mount' <<< "$raw"; then
+    echo mount_failed
+  else
+    echo unparsed
+  fi
+}
+
 backup_normalize_destination() {
   local rc="$1" raw dest mount
   raw=$(cat)
@@ -61,8 +80,10 @@ backup_normalize_running() {
   fi
 }
 
+# Args: tmutil rc, optional destination state ("none" when destinationinfo
+# reported no destination); `tmutil latestbackup` output on stdin.
 backup_normalize_latest() {
-  local rc="$1" raw latest lines stamp epoch now
+  local rc="$1" destination="${2:-}" raw latest lines stamp epoch now error_class
   raw=$(cat)
   if [[ -z "$raw" ]] && (( rc == 0 )); then
     echo "LAST_BACKUP: none"
@@ -70,21 +91,26 @@ backup_normalize_latest() {
     echo "LAST_BACKUP_AGE_STATUS: not_applicable"
     return 0
   fi
-  if (( rc != 0 )); then
-    echo "LAST_BACKUP: unknown"
-    echo "LAST_BACKUP_AGE_DAYS: unknown"
-    echo "LAST_BACKUP_AGE_STATUS: unknown"
-    return 0
-  fi
 
   latest=$(printf '%s\n' "$raw" | grep -E '^/' | tail -1 || true)
   lines=$(awk 'NF {n++} END {print n + 0}' <<< "$raw")
   # tmutil latestbackup emits exactly one absolute path. Error prose, extra
   # lines, and whitespace-only successful output are malformed, not "none".
-  if [[ -z "$latest" || "$lines" != "1" ]]; then
+  if (( rc != 0 )) || [[ -z "$latest" || "$lines" != "1" ]]; then
+    error_class=$(backup_classify_tmutil_error <<< "$raw")
+    # With no destination configured tmutil answers "Failed to mount backup
+    # destination" (macOS 27.3, exit 0). That is its way of saying there is
+    # nothing to read, not an unreadable backup.
+    if [[ "$destination" == "none" && "$error_class" == "mount_failed" ]]; then
+      echo "LAST_BACKUP: none"
+      echo "LAST_BACKUP_AGE_DAYS: none"
+      echo "LAST_BACKUP_AGE_STATUS: not_applicable"
+      return 0
+    fi
     echo "LAST_BACKUP: unknown"
     echo "LAST_BACKUP_AGE_DAYS: unknown"
     echo "LAST_BACKUP_AGE_STATUS: unknown"
+    echo "LAST_BACKUP_ERROR: $error_class"
     return 0
   fi
 
@@ -111,6 +137,7 @@ backup_normalize_snapshots() {
   raw=$(cat)
   if (( rc != 0 )); then
     echo "LOCAL_SNAPSHOTS: unknown"
+    echo "LOCAL_SNAPSHOTS_ERROR: $(backup_classify_tmutil_error <<< "$raw")"
     return 0
   fi
   if [[ -z "${raw//[[:space:]]/}" ]] || grep -qi '^No local snapshots' <<< "$raw"; then
@@ -118,7 +145,11 @@ backup_normalize_snapshots() {
     return 0
   fi
 
+  # tmutil prints a header first: "Snapshots for volume group containing
+  # disk /:" (macOS 11+) or "Snapshots for disk /:" (older). Reading it as
+  # malformed turned every list, empty ones included, into "unknown".
   result=$(awk '
+    /^Snapshots for (volume group containing )?disk .*:[[:space:]]*$/ { next }
     /^com\.apple\.TimeMachine\.[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6}(\.local)?[[:space:]]*$/ {
       count++
       next
@@ -131,6 +162,32 @@ backup_normalize_snapshots() {
     }
   ' <<< "$raw")
   echo "LOCAL_SNAPSHOTS: $result"
+  if [[ "$result" == "unknown" ]]; then
+    echo "LOCAL_SNAPSHOTS_ERROR: $(backup_classify_tmutil_error <<< "$raw")"
+  fi
+}
+
+# Time Machine's AutoBackup preference.
+# Args: `defaults read` rc, state of the preferences file (readable | absent |
+# unreadable); `defaults read` output on stdin.
+#   1 / 0     the stored value
+#   not_set   the key is absent: the file could be read (or does not exist),
+#             so this is a fact about the configuration, not a failed read
+#   unknown   the file exists but could not be opened, or the value is odd
+backup_normalize_auto_backup() {
+  local rc="$1" prefs_state="${2:-unreadable}" raw
+  raw=$(cat)
+  raw="${raw//[[:space:]]/}"
+  if (( rc == 0 )); then
+    case "$raw" in
+      0|1) echo "AUTO_BACKUP: $raw" ;;
+      *) echo "AUTO_BACKUP: unknown" ;;
+    esac
+  elif [[ "$prefs_state" == "readable" || "$prefs_state" == "absent" ]]; then
+    echo "AUTO_BACKUP: not_set"
+  else
+    echo "AUTO_BACKUP: unknown"
+  fi
 }
 
 # Normalize a bounded mount/df probe. `not_mounted` describes local evidence,

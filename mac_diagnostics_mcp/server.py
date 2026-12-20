@@ -28,7 +28,10 @@ mcp = FastMCP(
         "check `status` and `findings` first (deterministic, machine-readable); "
         "`checks` and `coverage` show which probes ran, were skipped, or returned "
         "unknown evidence (an `ok` check means collection ran, not that the domain "
-        "is healthy). The full prose `report` is included for details "
+        "is healthy; `unknown` means a probe ran but could not read its data). "
+        "backup_audit and storage_breakdown also return `metrics`: their "
+        "normalized values (destination, backup age, sizes), present even "
+        "without the report. The full prose `report` is included for details "
         "(pass include_report=False "
         "during multi-tool sweeps to save context tokens, then re-run specific "
         "tools with include_report=True if prose detail is needed). Start with "
@@ -468,10 +471,21 @@ def backup_audit(
     Missing Time Machine configuration never means every backup method is absent.
     Product presence is installation evidence only, not proof of configuration
     or freshness; latestbackup metadata does not prove a restore works.
+    "No destination" is tmutil's own answer and is reported as such (CRIT, or
+    WARN beside third-party backup software); it becomes "could not be
+    determined" (WARN) only when tmutil also returns a latest-backup path.
+    tmutil's "Failed to mount backup destination" is not such a
+    contradiction: it prints that with no destination configured too.
+
+    The normalized values (destination, reachability, free space, last backup
+    and its age, automatic backups, local snapshots, restoreability) are also
+    returned as `metrics`, so include_report=False loses none of them.
 
     Args:
         deep: Force a bounded 24-hour backupd failure-event scan; otherwise it
-            runs only for stale, missing, unmounted, or unreadable backup evidence
+            runs only when a destination is configured and the backup evidence
+            is stale, missing, unmounted, or unreadable. With no destination
+            configured the scan is skipped and the skip says so
         compare_last: Diff findings against the previous run with the same parameters
         include_report: Include the full prose report (set False for low-token sweeps)
     """
@@ -491,15 +505,24 @@ def storage_breakdown(
 ) -> DiagnosticResult:
     """Break down what is consuming the boot data volume.
 
-    Overall usage of the data volume, local Time Machine snapshots, and the
+    Overall usage of the data volume, local Time Machine snapshots, the
     size of the usual heavyweight directories (Xcode DerivedData,
-    CoreSimulator, Docker, iOS backups, Downloads, caches). App containers
-    (~/Library/Containers, Group Containers) are only measured with
-    deep=True, because reading them can raise macOS privacy prompts.
+    CoreSimulator, Docker, iOS backups, Downloads, caches), and the top
+    level of the home folder, largest first. Sizes are decimal GB, as Finder
+    shows them. Directories are sized in parallel under one time budget
+    (about 45s, 60s with deep=True); one that does not finish is reported as
+    not sized, with a CHECK:UNKNOWN line. A directory on another volume's
+    mount point is named and skipped, not walked. A closing finding
+    says how much of the used space the sized directories account for, and
+    `metrics` carries the same figures. App containers and the
+    privacy-protected home folders (Desktop, Documents, Library, Movies,
+    Music, Pictures, the Trash) are only measured with deep=True, because
+    reading them can raise macOS privacy prompts.
     Follow-up for "the disk is full — of what?" after investigate_disk.
 
     Args:
-        deep: Also size app container folders (may trigger privacy prompts)
+        deep: Also size app containers and the privacy-protected home
+            folders, with longer timeouts (may trigger privacy prompts)
         compare_last: Diff findings against the previous run with the same parameters
         include_report: Include the full prose report (set False for low-token sweeps)
     """
@@ -564,9 +587,33 @@ def list_mcp_servers(
     """Audit MCP server configs across AI clients.
 
     Deep-audits Claude Desktop (claude_desktop_config.json): name, type
-    (python-venv / npx / uvx / docker / ssh), command, args, and whether key
-    paths exist on disk. Also detects server configs for Claude Code, Cursor,
-    VS Code, and Windsurf. Env var NAMES are shown — values are redacted.
+    (python-venv / python / npx / uvx / docker / ssh / node / remote /
+    other), command and script path health, and its arguments (the first 24
+    are listed, up to 200 are checked). An argument is shown only when its
+    shape is plainly harmless (a flag name, a short number, a path, a
+    $VARIABLE, a URL's host and plain path, ordinary words); anything else
+    is hidden, and so is what follows a secret-named option. What looks like
+    a credential in an argument, the command field or a url is reported by
+    position (`args[2]`) and kind, not by value. Env var and header NAMES
+    are shown — values are never read out. Limits: a value made only of
+    ordinary-looking words (which includes an all-letters password), given
+    as a bare argument or after an option whose name does not name a
+    secret, cannot be told from a harmless word and is printed; at most 300
+    servers per client are audited.
+
+    Also covered: installed Claude Desktop extensions (version, enabled
+    state, entry point on disk), each Desktop server's last launch as
+    recorded in Claude Desktop's own logs (started / exited unexpectedly /
+    unconfirmed — status lines only, no log text), and the server configs of
+    Claude Code, Cursor, VS Code, and Windsurf. The logs describe Claude
+    Desktop's launches: another client may load a different set of servers.
+
+    `checks` holds one entry per server, extension, client and runtime; a
+    server marked `disabled` is skipped, not called broken. Servers and
+    extensions (the first 60) also get an INFO finding with a config
+    fingerprint of what the report shows (command, arguments, env and
+    header names, url — never a hidden value), so compare_last=True shows
+    one that was added, removed or reconfigured.
 
     Args:
         compare_last: Diff findings against the previous run with the same parameters

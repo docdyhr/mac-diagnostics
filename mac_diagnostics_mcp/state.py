@@ -107,6 +107,49 @@ def _finding_key(finding: dict) -> str:
     return f"{finding['domain']}|{mask_numbers(finding['detail'])}"
 
 
+def _subject(finding: dict) -> str:
+    """What a finding is about: its text before the last ": "."""
+    return finding["detail"].rpartition(": ")[0]
+
+
+def _pair_by_subject(base: list, curr: list) -> list:
+    """Order `curr` so that each finding sits opposite the baseline finding
+    with the same subject, where there is one.
+
+    Findings whose masked text is equal pair by position. That is right for
+    "92% full" against "94% full", and wrong for two servers named db1 and
+    db2: with db1 removed, db2 would be compared with db1. Only the order
+    changes; findings with no namesake still pair by position, as before
+    (an extension whose version, and so its subject, changed is one change).
+    """
+    if len(base) < 2 and len(curr) < 2:
+        return curr
+    slots: list = [None] * len(base)
+    rest = []
+    for c in curr:
+        subject = _subject(c)
+        idx = next(
+            (
+                i
+                for i, b in enumerate(base)
+                if slots[i] is None and subject and _subject(b) == subject
+            ),
+            None,
+        )
+        if idx is None:
+            rest.append(c)
+        else:
+            slots[idx] = c
+    if not any(s is not None for s in slots):
+        return curr
+    # Baseline findings left without a namesake are the resolved ones: move
+    # them behind the paired ones, in step with `curr`.
+    paired_idx = [i for i, s in enumerate(slots) if s is not None]
+    unpaired_idx = [i for i, s in enumerate(slots) if s is None]
+    base[:] = [base[i] for i in paired_idx] + [base[i] for i in unpaired_idx]
+    return [slots[i] for i in paired_idx] + rest
+
+
 def _exact_tuple(finding: dict) -> tuple[str, str, str]:
     return (finding["severity"], finding["domain"], finding["detail"])
 
@@ -364,7 +407,7 @@ def compute_delta(
     seen_keys = list(dict.fromkeys([*curr_by_key.keys(), *base_by_key.keys()]))
     for k in seen_keys:
         b_list = base_by_key.get(k, [])
-        c_list = curr_by_key.get(k, [])
+        c_list = _pair_by_subject(b_list, curr_by_key.get(k, []))
         paired = min(len(b_list), len(c_list))
         for i in range(paired):
             b_item = b_list[i]
