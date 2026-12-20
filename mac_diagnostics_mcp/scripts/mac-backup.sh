@@ -12,7 +12,8 @@ source "$SCRIPT_DIR/lib-backup.sh"
 # mac-backup.sh — Time Machine configuration, mounted-destination reachability
 # and free space, latest-backup age, running state, local snapshots, and
 # third-party product presence. A bounded backupd failure-log scan is triggered
-# only by stale/unknown evidence or --deep. Raw log text is never returned.
+# only by stale/unknown evidence for a configured destination, or by --deep.
+# Raw log text and raw tmutil error text are never returned.
 #
 # Every check emits normalized KEY: value lines; findings parse only those.
 
@@ -24,7 +25,8 @@ Audit Time Machine configuration, latest-backup age, running state, local
 snapshots, and the currently mounted destination's reachability and free space.
 Detect common third-party backup products without assuming they are configured.
 No mount is attempted and restoreability is not assessed. A bounded 24-hour
-backupd failure-event scan runs only for stale/unknown evidence or --deep.
+backupd failure-event scan runs only for stale/unknown evidence about a
+configured destination, or with --deep.
 
 Usage:
   $0 [options]
@@ -55,13 +57,29 @@ emit_findings() {
   third_count=$(get_metric_int BACKUP_PRODUCT_COUNT "$report_file")
   third_names=$(grep '^BACKUP_PRODUCT: ' "$report_file" | cut -d' ' -f2- | paste -sd ', ' - || true)
 
-  if grep -q '^DESTINATION: none' "$report_file"; then
+  # "none" is tmutil's own answer and is believed, unless a latest-backup path
+  # contradicts it (a backup has to live on some destination). A mount
+  # failure is no contradiction: tmutil reports one when no destination is
+  # configured. Nor is a permission refusal on another verb: destinationinfo
+  # answered, and nothing shows that it misreports without Full Disk Access.
+  local no_dest=0 dest_conflict=""
+  if grep -qx 'DESTINATION: none' "$report_file"; then
+    if grep -q '^LAST_BACKUP: /' "$report_file"; then
+      dest_conflict="a latest backup path exists"
+    else
+      no_dest=1
+    fi
+  fi
+
+  if (( no_dest )); then
     if [[ "$third_count" =~ ^[0-9]+$ ]] && (( third_count > 0 )); then
       finding WARN backup "no Time Machine destination configured — Time Machine backups cannot run; third-party backup software is present, but overall backup coverage is unknown"
     else
       finding CRIT backup "no Time Machine destination configured — Time Machine backups cannot run; overall backup coverage is unknown"
     fi
-  elif grep -q '^DESTINATION: unknown' "$report_file"; then
+  elif [[ -n "$dest_conflict" ]]; then
+    finding WARN backup "Time Machine destination could not be determined — tmutil reports no destination, but ${dest_conflict}"
+  elif grep -qx 'DESTINATION: unknown' "$report_file"; then
     finding WARN backup "Time Machine destination configuration could not be determined"
   fi
 
@@ -69,14 +87,35 @@ emit_findings() {
     finding WARN backup "Time Machine automatic backups are disabled"
   elif grep -q '^AUTO_BACKUP: unknown' "$report_file"; then
     finding WARN backup "Time Machine automatic-backup setting could not be read"
+  elif grep -q '^AUTO_BACKUP: not_set' "$report_file" && (( ! no_dest )); then
+    # Absent key, readable preferences: a fact, not a failed read. Without a
+    # destination it adds nothing to the finding above.
+    finding INFO backup "Time Machine automatic-backup setting is not set in its preferences"
   fi
 
-  local age snaps
+  local age snaps latest_error latest_hint
   age=$(get_metric_int LAST_BACKUP_AGE_DAYS "$report_file")
-  if grep -q '^LAST_BACKUP: none' "$report_file" && ! grep -q '^DESTINATION: none' "$report_file"; then
-    finding WARN backup "a destination is configured but no completed Time Machine backup was found"
-  elif grep -q '^LAST_BACKUP: unknown' "$report_file" && ! grep -q '^DESTINATION: none' "$report_file"; then
-    finding WARN backup "last Time Machine backup metadata could not be read; Full Disk Access may be missing"
+  latest_error=$(get_metric_val LAST_BACKUP_ERROR "$report_file")
+  case "$latest_error" in
+    mount_failed)
+      latest_hint="tmutil could not mount the backup destination"
+      # With the destination itself unknown the message proves nothing:
+      # tmutil prints it when no destination is configured too.
+      if grep -qx 'DESTINATION: unknown' "$report_file"; then
+        latest_hint="tmutil reported a mount failure, which it also does when no destination is configured"
+      fi
+      ;;
+    access_denied) latest_hint="tmutil was refused permission — grant Full Disk Access to the app running this server" ;;
+    *) latest_hint="Full Disk Access may be missing" ;;
+  esac
+  if grep -q '^LAST_BACKUP: none' "$report_file" && (( ! no_dest )); then
+    if grep -qx 'DESTINATION: unknown' "$report_file"; then
+      finding WARN backup "no completed Time Machine backup was found"
+    else
+      finding WARN backup "a destination is configured but no completed Time Machine backup was found"
+    fi
+  elif grep -q '^LAST_BACKUP: unknown' "$report_file" && (( ! no_dest )); then
+    finding WARN backup "last Time Machine backup metadata could not be read; ${latest_hint}"
   elif grep -q '^LAST_BACKUP_AGE_STATUS: unknown' "$report_file" && grep -q '^LAST_BACKUP: /' "$report_file"; then
     finding WARN backup "latest Time Machine backup age could not be determined from its path or timestamp"
   elif [[ "$age" =~ ^[0-9]+$ ]]; then
@@ -87,6 +126,16 @@ emit_findings() {
     else
       finding INFO backup "latest Time Machine backup is ${age} day(s) old"
     fi
+  fi
+
+  # With no destination the unreadable-latest WARN above stays quiet; a
+  # permission refusal is still worth knowing about.
+  if (( no_dest )) && grep -qE '^(LAST_BACKUP_ERROR|LOCAL_SNAPSHOTS_ERROR): access_denied' "$report_file"; then
+    finding INFO backup "tmutil was refused permission for part of this audit — Full Disk Access may be missing for the app running this server"
+  fi
+  if (( no_dest )) && grep -q '^LAST_BACKUP: unknown' "$report_file" \
+    && ! grep -q '^LAST_BACKUP_ERROR: access_denied' "$report_file"; then
+    finding INFO backup "tmutil latestbackup returned output this audit could not read"
   fi
 
   if grep -q '^BACKUP_RUNNING: yes' "$report_file"; then
@@ -120,7 +169,7 @@ emit_findings() {
     fi
   elif [[ "$reachability" == "not_mounted" ]]; then
     finding WARN backup "Time Machine destination is configured but not currently mounted — server reachability was not tested and available space is unavailable"
-  elif [[ "$reachability" == "unknown" ]] && ! grep -q '^DESTINATION: \(none\|unknown\)' "$report_file"; then
+  elif [[ "$reachability" == "unknown" ]] && ! grep -qxE 'DESTINATION: (none|unknown)' "$report_file"; then
     finding WARN backup "Time Machine destination reachability or available space could not be determined"
   elif [[ "$reachability" == "not_assessed" ]]; then
     # Legacy normalized-report fixture compatibility.
@@ -144,7 +193,11 @@ emit_findings() {
   elif [[ "$failure_state" == "error" || "$failure_state" == "unavailable" ]]; then
     finding WARN backup "backupd failure-event logs could not be read (${failure_state}); recent failed attempts are unknown"
   fi
-  if grep -q '^SKIPPED: Time Machine failed-attempt log scan' "$report_file"; then
+  # The SKIPPED line carries the real reason: with no destination there is
+  # nothing for backupd to have failed at, which is not "no trigger".
+  if grep -q '^SKIPPED: Time Machine failed-attempt log scan (no Time Machine destination configured' "$report_file"; then
+    finding INFO backup "recent backupd failure-event scan skipped (no Time Machine destination configured; deep=true forces it)"
+  elif grep -q '^SKIPPED: Time Machine failed-attempt log scan' "$report_file"; then
     finding INFO backup "recent backupd failure-event scan skipped (no stale/unknown trigger; deep=true forces it)"
   fi
 
@@ -171,8 +224,11 @@ Suggested interpretation
    they are reclaimable space (see storage_breakdown).
 5. If tmutil shows "unknown" values, the calling process may lack Full Disk
    Access or the destination may be unreadable — the report does not guess.
+   With no destination configured, tmutil latestbackup answers "Failed to
+   mount backup destination"; that is not a sign that a destination exists.
 6. backupd failure events are counted only for the last 24h. The scan runs for
-   stale/unknown evidence or --deep; raw log text is never returned.
+   stale/unknown evidence about a configured destination, or with --deep; raw
+   log text is never returned.
 
 EOF
 }
@@ -183,16 +239,22 @@ init_report "mac-backup" "macOS Backup (Time Machine) Health Report"
 # Run a cheap probe synchronously so its normalized markers can gate the
 # expensive log check. It retains the same report/check contract as run().
 collect_backup_job() {
-  local title="$1" timeout_secs="$2" output="$3" rc=0
+  local title="$1" timeout_secs="$2" output="$3" rc=0 check_line
   shift 3
   run_with_timeout "$timeout_secs" "$@" > "$output" 2>&1 || rc=$?
   if (( rc != 0 )); then
-    check_result UNKNOWN "run_$title" "command exited $rc" >> "$output"
+    check_line=$(check_result UNKNOWN "run_$title" "command exited $rc")
   else
-    check_result OK "run_$title" >> "$output"
+    # A CHECK_STATE line in the output downgrades OK (see lib-common.sh).
+    check_line=$(semantic_check_result "$title" "$output")
   fi
+  printf '%s\n' "$check_line" >> "$output"
   append_job_section "$title" "$*" "$output"
 }
+
+# Time Machine preferences domain (a path without ".plist"). The override is
+# for tests, which must not read this Mac's own preferences.
+TM_PREFS_DOMAIN="${MAC_DIAG_TM_PREFS_DOMAIN:-/Library/Preferences/com.apple.TimeMachine}"
 
 # tmutil needs Full Disk Access for some verbs; normalize failures to
 # "unknown"/"none" so findings degrade gracefully instead of lying.
@@ -226,10 +288,24 @@ collect_backup_job "Time Machine configuration and status" 20 "$JOBS_DIR/config.
     running_rc=0
     running_raw=$(tmutil status 2>&1) || running_rc=$?
     printf "%s\n" "$running_raw" | backup_normalize_running "$running_rc"
-    auto=$(defaults read /Library/Preferences/com.apple.TimeMachine AutoBackup 2>/dev/null || echo unknown)
-    echo "AUTO_BACKUP: $auto"
+    # An absent AutoBackup key is a fact ("not_set"), a preferences file that
+    # exists but cannot be opened is a failed read ("unknown").
+    prefs="$2.plist"
+    if [[ ! -e "$prefs" ]]; then
+      prefs_state=absent
+    elif head -c 1 "$prefs" >/dev/null 2>&1; then
+      prefs_state=readable
+    else
+      prefs_state=unreadable
+    fi
+    auto_rc=0
+    auto_raw=$(defaults read "$2" AutoBackup 2>/dev/null) || auto_rc=$?
+    printf "%s\n" "$auto_raw" | backup_normalize_auto_backup "$auto_rc" "$prefs_state"
     echo "RESTOREABILITY: not_assessed"
-  ' _ "$SCRIPT_DIR"
+    if [[ "$destination" == "unknown" ]]; then
+      echo "CHECK_STATE: unknown Time Machine destination could not be determined"
+    fi
+  ' _ "$SCRIPT_DIR" "$TM_PREFS_DOMAIN"
 
 # Presence is deliberately not treated as proof of a configured backup.
 # shellcheck disable=SC2016
@@ -253,7 +329,16 @@ run --timeout 15 "Third-party backup software presence" \
 # Last backup age: the latestbackup path ends in YYYY-MM-DD-HHMMSS, with a
 # ".backup" suffix on APFS destinations (Big Sur+). tmutil exits 0 even when
 # it fails ("Failed to mount backup destination"), so only a path counts as
-# a backup; any other output is "unknown", never "none".
+# a backup; any other output is "unknown", never "none" — except that same
+# mount failure with no destination configured, which is how tmutil says
+# there is nothing to read. Its error text is classified, never printed: it
+# can name the destination.
+BACKUP_DESTINATION_STATE=$(sed -n 's/^DESTINATION: //p' "$JOBS_DIR/config.txt" | head -1)
+case "$BACKUP_DESTINATION_STATE" in
+  none|unknown) ;;
+  "") BACKUP_DESTINATION_STATE=unknown ;;
+  *) BACKUP_DESTINATION_STATE=configured ;;
+esac
 # shellcheck disable=SC2016
 collect_backup_job "Latest backup" 20 "$JOBS_DIR/latest.txt" \
   bash -c '
@@ -261,11 +346,17 @@ collect_backup_job "Latest backup" 20 "$JOBS_DIR/latest.txt" \
     source "$1/lib-backup.sh"
     latest_rc=0
     raw=$(tmutil latestbackup 2>&1) || latest_rc=$?
-    if [[ -n "$raw" && "$raw" != /* ]]; then
-      echo "tmutil: $(printf "%s" "$raw" | head -1)"
+    markers=$(printf "%s\n" "$raw" | backup_normalize_latest "$latest_rc" "$2")
+    printf "%s\n" "$markers"
+    if grep -q "^LAST_BACKUP: unknown" <<< "$markers"; then
+      class=$(sed -n "s/^LAST_BACKUP_ERROR: //p" <<< "$markers" | head -1)
+      echo "CHECK_STATE: unknown latest backup could not be read (${class:-unparsed})"
+    elif grep -q "^LAST_BACKUP_AGE_STATUS: unknown" <<< "$markers"; then
+      echo "CHECK_STATE: unknown latest backup age could not be determined"
+    elif [[ "$2" == "none" ]] && grep -q "^LAST_BACKUP: none" <<< "$markers"; then
+      echo "CHECK_STATE: skipped no Time Machine destination configured"
     fi
-    printf "%s\n" "$raw" | backup_normalize_latest "$latest_rc"
-  ' _ "$SCRIPT_DIR"
+  ' _ "$SCRIPT_DIR" "$BACKUP_DESTINATION_STATE"
 
 # shellcheck disable=SC2016
 run "Local APFS snapshots" \
@@ -274,20 +365,38 @@ run "Local APFS snapshots" \
     source "$1/lib-backup.sh"
     snapshots_rc=0
     raw=$(tmutil listlocalsnapshots / 2>&1) || snapshots_rc=$?
-    printf "%s\n" "$raw" | backup_normalize_snapshots "$snapshots_rc"
+    markers=$(printf "%s\n" "$raw" | backup_normalize_snapshots "$snapshots_rc")
+    printf "%s\n" "$markers"
+    if grep -q "^LOCAL_SNAPSHOTS: unknown" <<< "$markers"; then
+      class=$(sed -n "s/^LOCAL_SNAPSHOTS_ERROR: //p" <<< "$markers" | head -1)
+      echo "CHECK_STATE: unknown local snapshot list could not be read (${class:-unparsed})"
+    fi
   ' _ "$SCRIPT_DIR"
 
 # log show is expensive: run it only for deep mode or cheap evidence of a
-# stale, missing, unmounted, or unreadable backup. Explicit no-destination
-# configuration alone does not trigger a log scan.
+# stale, missing, unmounted, or unreadable backup. With no destination
+# configured there is nothing for backupd to have failed at, so that alone
+# does not trigger a scan — unless the latest-backup probe returned a backup
+# path, which contradicts "none".
 failed_log_trigger=$DEEP
-if ! grep -q '^DESTINATION: none' "$JOBS_DIR/config.txt"; then
+failed_log_skip_reason="no trigger"
+backup_none_trusted=0
+if [[ "$BACKUP_DESTINATION_STATE" == "none" ]] && \
+  ! grep -q '^LAST_BACKUP: /' "$JOBS_DIR/latest.txt"; then
+  backup_none_trusted=1
+  failed_log_skip_reason="no Time Machine destination configured"
+fi
+if (( ! backup_none_trusted )); then
   if ! grep -q '^DESTINATION_REACHABILITY: ' "$JOBS_DIR/config.txt" || \
     grep -qE '^DESTINATION_REACHABILITY: (unknown|not_mounted)' "$JOBS_DIR/config.txt"; then
     failed_log_trigger=1
   fi
   if ! grep -q '^LAST_BACKUP: ' "$JOBS_DIR/latest.txt" || \
     grep -qE '^LAST_BACKUP: (unknown|none)|^LAST_BACKUP_AGE_STATUS: unknown' "$JOBS_DIR/latest.txt"; then
+    failed_log_trigger=1
+  fi
+  if [[ "$BACKUP_DESTINATION_STATE" == "none" ]]; then
+    # Contradicted "none": the reachability probe said not_configured.
     failed_log_trigger=1
   fi
   age=$(get_metric_int LAST_BACKUP_AGE_DAYS "$JOBS_DIR/latest.txt")
@@ -322,7 +431,7 @@ if (( failed_log_trigger )); then
       exit 0
     ' _ "$SCRIPT_DIR"
 else
-  skip_check "Time Machine failed-attempt log scan"
+  skip_check "Time Machine failed-attempt log scan" "$failed_log_skip_reason"
 fi
 
 collect_jobs

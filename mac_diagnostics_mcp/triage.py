@@ -28,8 +28,19 @@ class TriageResult(TypedDict):
 # Each entry: keywords (matched on word boundaries so "hotspot" never hits
 # "hot" and "snapshots" never hits "nap"), then an ordered plan of
 # (tool, args, why) steps. Order matters: cheapest/highest-signal first.
+# Routes apply in list order and the first one to claim a tool places it, so a
+# route for a specific cause goes before the generic route it overlaps with.
 # Every tool named here must be a registered MCP tool — tests/test_server.py
 # enforces this.
+_BACKUP_KEYWORDS = (
+    "backup",
+    "backups",
+    "time machine",
+    "timemachine",
+    "snapshot",
+    "snapshots",
+)
+
 _ROUTES: list[tuple[tuple[str, ...], list[tuple[str, dict[str, Any], str]]]] = [
     (
         (
@@ -112,6 +123,14 @@ _ROUTES: list[tuple[tuple[str, ...], list[tuple[str, dict[str, Any], str]]]] = [
             ),
         ],
     ),
+    # Before the generic disk route: "Time Machine snapshots filling disk"
+    # names the cause, so backup_audit leads. This entry claims only that
+    # tool; the disk route keeps its own steps and arguments, and the second
+    # backup entry below adds investigate_disk for a backup-only symptom.
+    (
+        _BACKUP_KEYWORDS,
+        [("backup_audit", {}, "destination, last-backup age, snapshot usage")],
+    ),
     (
         ("disk", "storage", "full", "space"),
         [
@@ -120,11 +139,8 @@ _ROUTES: list[tuple[tuple[str, ...], list[tuple[str, dict[str, Any], str]]]] = [
         ],
     ),
     (
-        ("backup", "backups", "time machine", "timemachine"),
-        [
-            ("backup_audit", {}, "destination, last-backup age, snapshot usage"),
-            ("investigate_disk", {}, "backup destination lives on disk"),
-        ],
+        _BACKUP_KEYWORDS,
+        [("investigate_disk", {}, "backup destination lives on disk")],
     ),
     (
         ("wifi", "wi-fi", "signal", "rssi"),

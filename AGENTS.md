@@ -48,7 +48,8 @@ Two layers, deliberately thin:
   `run_with_timeout`, concurrent `run` / `collect_jobs`, temp-dir cleanup,
   fixture test hook), `lib-findings.sh`, and `lib-assess.sh`. Network and
   backup raw-command normalization lives in `lib-network.sh` and
-  `lib-backup.sh`, shared by live jobs and raw-output fixtures. Each script is
+  `lib-backup.sh`, shared by live jobs and raw-output fixtures; the bounded,
+  parallel `du` pass of `mac-storage.sh` lives in `lib-storage.sh`. Each script is
   standalone, takes `--stdout` plus optional flags, and prints a plain-text
   report. These do all the real work and can be run directly without Python.
 - `mac_diagnostics_mcp/runner.py` — `run_diagnostic(script_name, **kwargs)`
@@ -56,7 +57,10 @@ Two layers, deliberately thin:
   `PATH`), converting kwargs to CLI flags and dropping `None`/`False`.
   `run_diagnostic_structured(...)` wraps that into the `DiagnosticResult`
   dict the MCP tools return (`include_report=False` omits prose when only
-  findings are needed).
+  findings are needed). Scripts listed in `runner.METRIC_KEYS` also return
+  `metrics`: their `KEY: value` markers as a dict (ints where they are whole
+  numbers), so the values survive `include_report=False`. Add a script's
+  markers there when callers need a value that is not itself a finding.
 - `mac_diagnostics_mcp/server.py` — one `@mcp.tool()` function per script,
   plus `@mcp.prompt()` workflow prompts. Each tool is a docstring plus a
   single `run_diagnostic_structured(...)` call; the docstring is what the
@@ -88,12 +92,24 @@ runs and in the fixture hook alike. Without that, a fallback inside a command
 Emit a normalized `KEY: value` marker and anchor the grep (`^NODE_FOUND: no`)
 rather than matching prose; `tests/test_review_regressions.py` feeds every
 script its own source as `$ ` lines and requires identical findings.
+In `--stdout` mode `echo_command` prints only `command_summary` — the first
+line, with the scripts directory and `$HOME` shortened and a line count for
+an inline script — because the full `bash -c` body was most of a report and
+ended with the checkout path. `MAC_DIAG_FULL_COMMANDS=1` restores the full
+text; Desktop and `--out` reports always carry it. A failed command is named
+by the same summary. Never print a tool's raw error line into a report
+(`tmutil` errors can name a destination): classify it and print the class.
 
 **Per-check coverage is separate from health.** `run()` in `lib-common.sh`
 emits `CHECK:OK:<name>` when a collection command exits zero and
 `CHECK:UNKNOWN:<name>: command exited N` on failure/timeout;
 `print_skipped_checks()` emits `CHECK:SKIPPED`. Use `check_result` for manual
 or semantic checks (`ISSUE` is available when a check detects a problem).
+A probe that exits zero but could not read its datum prints
+`CHECK_STATE: unknown <reason>` (also `issue` / `skipped`) in its own output;
+`semantic_check_result` then reports that instead of `OK`, for `run()` jobs
+and `collect_backup_job` alike. The last declaration wins and a non-zero exit
+still overrides it. Use it whenever a normalizer can answer `unknown`.
 `runner.extract_checks()` lifts these into `checks` and `coverage` in every
 structured result. `ok` means collection ran, not that the domain is healthy;
 findings still carry severity. A CHECK-aware run with no usable `ok`/`issue`
@@ -117,8 +133,11 @@ cpu-memory, and backup) gate them behind cheap triggers computed from live comma
 Time Machine destination/latest-backup state), plus a
 `--deep` flag that forces everything. Skipped checks are recorded via
 `skip_check()` / `print_skipped_checks()` in `lib-findings.sh` and appear in
-the report as `SKIPPED: <check> (no trigger; use --deep to force)` — skipping
-is never silent, and an INFO finding states how many checks were skipped. The
+the report as `SKIPPED: <check> (<reason>; use --deep to force)` — skipping
+is never silent, and an INFO finding states how many checks were skipped.
+`skip_check` takes the reason as an optional second argument (default
+`no trigger`); pass the real one when a check is skipped for another cause
+(`no Time Machine destination configured`). The
 MCP tools expose this as `deep: bool = False`. When adding an expensive check
 to a script, gate it the same way; keep triggers cheap (sub-second) and
 compute them before launching jobs.
@@ -206,7 +225,103 @@ compute them before launching jobs.
   no completed backup, while denial/malformed output is unknown. A path with an
   invalid timestamp yields unknown age and a WARN. The 24-hour backupd
   failure-event scan is capped at 256 KiB, returns counts/state only, and runs
-  for stale/unknown evidence or `deep=true`; otherwise it emits `CHECK:SKIPPED`.
+  for stale/unknown evidence about a configured destination or `deep=true`;
+  otherwise it emits `CHECK:SKIPPED` with the real reason.
+  `tmutil destinationinfo` answering "no destination" is believed unless
+  `latestbackup` returns a backup path. A mount failure is no contradiction:
+  with no destination configured `tmutil latestbackup` prints "Failed to mount
+  backup destination" and exits 0 (macOS 27.3), so `backup_normalize_latest`
+  takes the destination state as its second argument and reads that pair as
+  `none`. `tmutil listlocalsnapshots` starts with a `Snapshots for … disk /:`
+  header, which is not malformed output. tmutil error text is classified
+  (`LAST_BACKUP_ERROR` / `LOCAL_SNAPSHOTS_ERROR`: `access_denied`,
+  `mount_failed`, `unparsed`) and never printed. An absent `AutoBackup` key in
+  readable preferences is `not_set`, not `unknown`. Tests point
+  `MAC_DIAG_TM_PREFS_DOMAIN` away from this Mac's own preferences.
+- **Storage sizes are decimal GB and the `du` pass is bounded.** `du -sm`
+  reports MiB; findings convert with `storage_mb_to_gb` so they match Finder
+  and `df -H`. `lib-storage.sh` sizes the heavyweight list and the top level
+  of the home folder through a worker pool: each `du` has its own timeout and
+  the pass has one deadline well under the 90s cap. A directory is `ok`,
+  `partial` (du could not read every subfolder — reported as "at least"),
+  `timeout`, `budget` (the pass's deadline came first) or `error`, and each
+  unsized one gets a `CHECK:UNKNOWN:du_<path>` line and a finding. A path on
+  both lists is sized and counted once. The pool writes to a file under its
+  own cap (budget + `STORAGE_DU_GRACE_SECS`; 53 s by default, 68 s with
+  `--deep`, so the script ends well inside the runner's 90 s) and the report
+  is built from that file afterwards: a `du` stuck in a hung mount ignores
+  TERM, and piped straight into the formatter it would take every finished
+  size with it. `du -x` stops at mounts below its argument, not at the
+  argument, so every candidate is first compared with the mount table
+  (`storage_mount_points`, read once): a directory that is, or lies under,
+  the mount point of another volume than the home folder's is printed as
+  `OTHER_VOLUME_DIR:` with a `CHECK:SKIPPED` line and is never stat-ed or
+  walked — a stat on a dead network mount blocks, the mount table does not.
+  The comparison is by path text, so a heavyweight directory reached
+  through a symbolic link (itself, or a folder above it) is left out
+  (`storage_reached_through_link`): du would read a linked leaf as empty and
+  count a linked parent's target, wherever it is, as local space.
+  When the home folder itself is on another volume (`HOME_VOLUME: other`)
+  the report gives sizes but no share of the data volume.
+  `MEASURED_PCT_OF_USED` says how much of the used space the sized
+  directories explain. A pool that fails outright is `DU_POOL_ERROR`, not a
+  time-out. The snapshot count goes through
+  `backup_normalize_snapshots`: a failed `tmutil` is `unknown`, never 0.
+- **The MCP audit is one Python program on the system `python3`** (3.9 with
+  older Command Line Tools: no newer syntax — a test parses it with
+  `feature_version=(3, 9)`). It prints a closed vocabulary for anything
+  sensitive. An argument is printed only when its shape is plainly harmless
+  (`inspect_arg`: a flag name, a number of up to 8 digits, a path, a
+  `$VARIABLE` alone or in a path, a URL's scheme, host and plain path,
+  ordinary words); everything else becomes a placeholder. "Ordinary" is
+  `_wordlike`: every run of letters and digits is at most 24 characters,
+  in one case or CamelCase, with few digits — generated key material is
+  not, but an all-letters app password is (the stated limit: such a value
+  as a bare argument, or after an option whose name does not name a
+  secret, prints). A long option written with one dash (`-password`) is
+  shown by its first letter only, because `-phunter2` has the same shape;
+  it still marks the next argument as a secret. Keep it an
+  allow-list: a list of secret shapes to hide is always one shape short
+  (the first version leaked camelCase flags, a second `@` in a URL and the
+  `command` field; the second a `$` inside a password, a URL password
+  holding `/` or `#`, `-pVALUE`, and key material that starts with `/`; the
+  third a URL password holding `@` and `/`, and `--server-password`). The
+  value after a secret-named option is hidden unless it is a `$VARIABLE`
+  (so `--password $ALLCAPS` prints: it cannot be told from a reference), a
+  password-manager reference, `true`/`false`, a path or the next option. A
+  name is about a secret, not one, when a qualifier word follows its last
+  secret word (`--token-limit`, `AUTH_URL`, `--password-stdin`) or a
+  setting word is anywhere in it (`--max-tokens`, `--no-auth`); before the
+  secret word a qualifier says whose secret it is (`--server-password`).
+  A URL's credential is reported even when nothing of the URL is shown. The
+  `command` value and a server's `url` go through the same function, and
+  env, header and setting NAMES are printed only when they look like names
+  (`show_name`). At most `MAX_SERVERS` (300) servers per client are audited;
+  the rest are counted (`SERVERS_NOT_AUDITED`). What looks like a credential is reported as
+  `ARG_SECRET|client|server|<index, url or command>|reason|certainty` with a
+  fixed reason phrase; a secret name is matched by word (`_words`), not by
+  substring, so `keycloak` and `--max-tokens` are not secrets. Each server is
+  audited inside its own `try`, and JSON is read only from a regular file of
+  bounded size (a FIFO would block). Env, header and extension-setting
+  values are never read out; Claude
+  Desktop's per-server logs (`mcp-server-<name>.log`, last 512 KiB) are
+  matched against Claude's own status lines only, and no log text is printed.
+  A server name is refused as a log name if it holds a `/`, and a symlinked
+  log is not followed. A disabled server's log is not read. `clean()` turns
+  square brackets into parentheses, so no config text can print the
+  `[MISSING]` tag the findings count; a path that exists but cannot be
+  examined is `UNREADABLE` (CHECK `unknown`), not missing, and a command
+  that exists but is not an executable file is `[NOT EXECUTABLE]`. A
+  script's status comes from the disk even when its path is not shown
+  (`<hidden path> [MISSING]`). Log times and exit counts stay in the report: in a
+  finding they would change with every app restart and show as a change in
+  `compare_last`. The per-server `config fingerprint` is ten decimal
+  digits on purpose: `state.py` masks digits when pairing findings, so a
+  changed config diffs as one `changed` entry; it hashes exactly what the
+  report shows (the displayed arguments, env and header names, counts of
+  what is not listed), never a hidden value — so it cannot be used to test
+  a guess at one, and a change to a hidden value alone does not show.
+  `MAC_DIAG_CLAUDE_CONFIG` and `MAC_DIAG_CLAUDE_LOG_DIR` redirect it in tests.
 - **Mail logs are never quoted.** `mac-mail.sh` reads Connection Doctor logs
   that hold credentials and message bodies. Its parser prints a closed
   vocabulary (host, port, timestamp, counts, status word, whitelisted reply
@@ -223,8 +338,9 @@ compute them before launching jobs.
   than a day never yields CRIT on its own); the system LibreSSL has no
   `-verify_hostname`, so there the TLS probe checks the chain only.
 - **Privacy prompts are opt-in.** Anything that can raise a macOS TCC or
-  Automation prompt (app containers in `mac-storage.sh`, System Events login
-  items in `mac-startup-items.sh`) runs only behind an explicit flag
+  Automation prompt (app containers and the protected home folders —
+  Desktop, Documents, Library, Movies, Music, Pictures — in `mac-storage.sh`,
+  System Events login items in `mac-startup-items.sh`) runs only behind an explicit flag
   (`--deep`, `--login-items`), because an unanswered prompt blocks until the
   timeout. The one exception is `mac-mail.sh`: reading Mail's log folder is
   the tool's purpose, so calling it is the opt-in; the read is bounded
@@ -251,7 +367,10 @@ compute them before launching jobs.
   helpers (`tests/test_review_regressions.py`), `investigate_mail` and the
   stuck-system-extension check against anonymised fixtures
   (`tests/test_mail.py`, `tests/fixtures/`), network and backup raw-output
-  normalization (`tests/test_raw_fixtures.py`), and pin parity — ruff in
+  normalization (`tests/test_raw_fixtures.py`), the 2026-12-19 validation
+  run's issues #29–#43 — semantic check states, compact command echo, the
+  storage `du` pass, `metrics`, and the MCP audit against a synthetic Claude
+  Desktop install (`tests/test_validation_issues.py`) — and pin parity — ruff in
   `pyproject.toml` vs `.pre-commit-config.yaml`, SHA-pinned actions
   (`tests/test_project_config.py`) — alongside `bash -n`, shellcheck, and the
   CI smoke job (runtime < 90s and FINDING grammar per script).

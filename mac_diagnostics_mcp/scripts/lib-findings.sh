@@ -245,19 +245,28 @@ emit_sysext_findings() {
 # to --deep; a script may set SKIP_FORCE_HINT (e.g. "--assess") after sourcing.
 SKIP_FORCE_HINT="${SKIP_FORCE_HINT:---deep}"
 SKIPPED_CHECKS=()
+SKIPPED_REASONS=()
 
+# Usage: skip_check <check name> [reason]
+# The reason defaults to "no trigger". Give the real one when a check is
+# skipped for another cause (e.g. "no Time Machine destination configured"),
+# so the SKIPPED line and the CHECK:SKIPPED reason do not blame a trigger.
 skip_check() {
+  local reason="${2:-no trigger}"
   SKIPPED_CHECKS+=("$1")
-  echo "Skipped (no trigger; ${SKIP_FORCE_HINT} forces): $1" >&2
+  SKIPPED_REASONS+=("$reason")
+  echo "Skipped (${reason}; ${SKIP_FORCE_HINT} forces): $1" >&2
 }
 
 # Prints the skipped-checks section. Requires the script's section() helper.
 print_skipped_checks() {
   ((${#SKIPPED_CHECKS[@]} == 0)) && return 0
-  local c
-  section "Skipped checks (no trigger; re-run with ${SKIP_FORCE_HINT} to force)"
-  for c in "${SKIPPED_CHECKS[@]}"; do
-    echo "SKIPPED: $c (no trigger; use ${SKIP_FORCE_HINT} to force)"
-    check_result SKIPPED "run_$c" "no trigger; use ${SKIP_FORCE_HINT} to force"
+  local i c reason
+  section "Skipped checks (re-run with ${SKIP_FORCE_HINT} to force)"
+  for i in "${!SKIPPED_CHECKS[@]}"; do
+    c="${SKIPPED_CHECKS[$i]}"
+    reason="${SKIPPED_REASONS[$i]}"
+    echo "SKIPPED: $c (${reason}; use ${SKIP_FORCE_HINT} to force)"
+    check_result SKIPPED "run_$c" "${reason}; use ${SKIP_FORCE_HINT} to force"
   done
 }

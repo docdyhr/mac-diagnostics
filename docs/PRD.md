@@ -144,7 +144,7 @@ The P0 trust work lands first; detailed requirements and test contracts are in
 | 20 | P1 | Battery drain and charging analysis | Diagnoses overnight drain, stalled charging, and charge rate instead of reporting battery health alone | M |
 | 21 | P1 | Crash signatures and unexpected-restart diagnosis | Groups modern crash reports by cause and distinguishes panics from other restarts | M–L |
 | 22 | P1 | Sustained performance, memory, and I/O analysis | Separates transient spikes from sustained pressure; covers Spotlight-related slowdowns | M |
-| 23 | P1 | Dynamic storage discovery and targeted drill-down | Finds consumers outside the curated list and accounts for every unscanned branch | M |
+| 23 | P1 | Dynamic storage discovery and targeted drill-down — **first slice implemented 2026-12-19 (unreleased)**: top-level home enumeration, shared deadline, per-directory states | Finds consumers outside the curated list and accounts for every unscanned branch | M |
 | 24 | P2 | Bluetooth reliability diagnostics (`investigate_bluetooth`) | Adds a focused path for peripheral disconnects without a noisy general-hardware dump | M–L |
 
 After item 24, candidates remain separate USB/Thunderbolt and display/audio
@@ -535,6 +535,15 @@ static and live process-argv checks.
 
 **Priority:** P1 · **Tool:** extend `storage_breakdown` /
 `mac-storage.sh` · **Effort:** M
+
+**Status:** first slice implemented 2026-12-19 (unreleased, issues #35–#37) —
+`lib-storage.sh` sizes the curated list and the top level of the home folder
+in parallel under one deadline; every directory is measured or marked
+`partial`, `timeout`, `budget` or `error` with a `CHECK:UNKNOWN` line; sizes
+are decimal GB; `metrics` carries `measured_mb`, `volume_used_mb`,
+`measured_pct_of_used` and `unsized_count`. Still open: the `path` / `depth`
+parameters, drill-down below the top level, the large-file listing, and
+per-consumer metrics for history.
 
 Add an optional absolute `path`, `depth` (1–3), and a shared scan deadline
 below 90 seconds. Supplement the curated developer-directory pass with bounded

@@ -49,14 +49,14 @@ no Python required:
 - `mac-battery.sh` — battery health, cycle count, charging state and history.
 - `mac-startup-items.sh` — launch agents/daemons, startup services, persistence code-signing spot-check (`--assess`); login items with `--login-items` (raises an Automation prompt).
 - `mac-security.sh` — FileVault, SIP, Gatekeeper, XProtect, firewall, sharing services, account hygiene, persistence spot-check.
-- `mac-backup.sh` — Time Machine configuration and latest-backup age, snapshots, and third-party backup product presence; reachability, free space, and restoreability are not assessed.
-- `mac-storage.sh` — what fills the disk: data-volume usage, local snapshots, heavyweight directories (Xcode, simulators, Docker, caches, iOS backups); app containers with `--deep`.
+- `mac-backup.sh` — Time Machine configuration and latest-backup age, snapshots, a mounted destination's reachability and free space, and third-party backup product presence; no mount is attempted and restoreability is not assessed.
+- `mac-storage.sh` — what fills the disk: data-volume usage, local snapshots, heavyweight directories (Xcode, simulators, Docker, caches, iOS backups) and the top level of the home folder, sized in parallel under one time budget, in decimal GB as Finder shows them; app containers and privacy-protected home folders (Desktop, Documents, Library, …) with `--deep`.
 - `mac-wifi.sh` — Wi-Fi RSSI, noise, SNR, channel, transmit rate.
 - `mac-software-update.sh` — pending macOS updates, auto-update settings, XProtect age.
 
 Developer environment:
 
-- `mac-mcp-servers.sh` — audit MCP server configs across AI clients (types, path health; env values redacted).
+- `mac-mcp-servers.sh` — audit MCP server configs across AI clients: types, path health, arguments (shown only when plainly harmless; credentials reported by position and kind), Claude Desktop extensions, and each Desktop server's last launch from Claude Desktop's logs (status only, no log text); env values redacted.
 - `mac-node-packages.sh` — Node.js/Bun installations, global packages, available updates.
 - `mac-node-update.sh` — apply npm/Bun updates (`--include-mcp-venvs` for Python MCP venvs).
 
@@ -84,7 +84,10 @@ escalation hint names the recommended follow-up tool.
 Findings are computed from normalized `KEY: value` lines, never from the
 echoed command text: every `$ <command>` line in the report is excluded
 before matching, so a fallback string inside a command cannot trigger a
-finding on its own.
+finding on its own. In `--stdout` mode (what the MCP server uses) each command
+is echoed as a one-line summary, e.g. `$ bash -c <inline script, 28 lines>`;
+set `MAC_DIAG_FULL_COMMANDS=1` to get the full command text back. Reports
+written to a folder always carry it.
 
 ### Per-check coverage
 
@@ -99,7 +102,9 @@ CHECK:SKIPPED:run_deep_logs: no trigger; use --deep to force
 The MCP server lifts these into `checks` and summarizes them in `coverage`
 (`total` / `ok` / `issue` / `unknown` / `skipped`). An `ok` check means its
 collection command ran — it is not a health verdict; findings carry severity.
-`unknown` means the probe did not produce evidence. When a CHECK-aware report
+`unknown` means the probe did not produce evidence — because its command
+failed, or because it ran and could not read what it was after (a `tmutil`
+call refused for lack of Full Disk Access is `unknown`, not `ok`). When a CHECK-aware report
 has no usable `ok` or `issue` checks, status is `incomplete` unless a WARN/CRIT
 finding takes precedence, and the run is not recorded as a baseline. Mixed
 usable and unknown checks retain normal severity status. Reports without
@@ -118,7 +123,10 @@ The server exposes 20 tools. Each diagnostic tool returns `status`
 (`ok`/`info`/`warn`/`crit`/`incomplete`/`error`), a machine-readable
 `findings` list, per-probe `checks` plus a `coverage` summary, and the prose
 `report` (or pass `include_report: false` for low-token multi-tool sweeps).
-Check findings first; read the report for detail. `incomplete` means the script
+`backup_audit` and `storage_breakdown` also return `metrics`: their
+normalized values (destination, last-backup age, snapshot count, percent
+full, measured MB, …) as a small dict that is present with or without the
+report. Check findings first; read the report for detail. `incomplete` means the script
 hit its timeout or output cap, or a CHECK-aware run produced no usable probe
 evidence; `error` means it exited non-zero. Partial reports and any findings
 already produced are returned (`timed_out` / `truncated` / `failed` say which).
@@ -145,10 +153,10 @@ against the previous run and adds a `delta` key
 | `investigate_startup_items` | Launch agents and daemons, with code-signing assessment | no |
 | `security_audit` | FileVault, SIP, firewall, sharing, persistence spot-check | no |
 | `backup_audit` | Time Machine freshness, mounted destination/free space, third-party presence (`deep` forces a bounded failure-event scan); restoreability not assessed | no |
-| `storage_breakdown` | What is consuming the boot data volume (`deep` adds app containers) | no |
+| `storage_breakdown` | What is consuming the boot data volume: heavyweight directories and the home folder's top level, with how much of the used space that explains (`deep` adds app containers and privacy-protected home folders) | no |
 | `wifi_quality` | Wi-Fi RSSI, noise, SNR, channel, Tx rate | no |
 | `check_software_updates` | Pending macOS updates, auto-update settings, XProtect age | no |
-| `list_mcp_servers` | Audit MCP configs across AI clients | no |
+| `list_mcp_servers` | Audit MCP configs across AI clients: path health, credentials in arguments, Claude Desktop extensions, last launch per server from Claude Desktop's logs | no |
 | `inspect_node_packages` | Node/Bun ecosystem audit and update report | no |
 | `update_node_packages` | Apply npm/bun updates (dry-run by default) | **only with `apply=true`** |
 

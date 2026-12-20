@@ -53,6 +53,39 @@ MAX_MAIL_HOSTS = 8
 
 _SEVERITY_RANK = {"INFO": 0, "WARN": 1, "CRIT": 2}
 
+# Normalized `KEY: value` markers lifted into the structured result as
+# `metrics`, per script. Without this the values lived only in the prose
+# report, so include_report=False (the low-token mode) lost every one that
+# never became a finding. Scalars only; keys are lower-cased.
+METRIC_KEYS: dict[str, tuple[str, ...]] = {
+    "mac-backup.sh": (
+        "DESTINATION",
+        "DESTINATION_REACHABILITY",
+        "DESTINATION_AVAILABLE_SPACE",
+        "DESTINATION_AVAILABLE_SPACE_KB",
+        "BACKUP_RUNNING",
+        "AUTO_BACKUP",
+        "LAST_BACKUP",
+        "LAST_BACKUP_AGE_DAYS",
+        "LAST_BACKUP_AGE_STATUS",
+        "LAST_BACKUP_ERROR",
+        "LOCAL_SNAPSHOTS",
+        "BACKUP_PRODUCT_COUNT",
+        "BACKUP_FAILURE_LOG_STATE",
+        "BACKUP_FAILURE_EVENTS",
+        "RESTOREABILITY",
+    ),
+    "mac-storage.sh": (
+        "BOOT_PCT",
+        "LOCAL_SNAPSHOTS",
+        "VOLUME_USED_MB",
+        "MEASURED_MB",
+        "MEASURED_PCT_OF_USED",
+        "UNSIZED_COUNT",
+    ),
+}
+_INT_RE = re.compile(r"\A-?\d+\Z")
+
 # GUI MCP hosts (Claude Desktop, Cursor, Windsurf) inherit launchd's minimal
 # PATH (/usr/bin:/bin:/usr/sbin:/sbin). Append standard macOS tool prefixes as
 # fallbacks so Homebrew, uv, and Bun binaries remain discoverable.
@@ -87,6 +120,7 @@ class DiagnosticResult(TypedDict):
     findings: list[Finding]
     checks: list[CheckResult]
     coverage: CoverageSummary
+    metrics: NotRequired[dict[str, str | int]]
     report: str
     delta: NotRequired[Delta]
 
@@ -220,6 +254,28 @@ def extract_checks(output: str) -> list[CheckResult]:
             check["reason"] = reason
         checks.append(check)
     return checks
+
+
+def extract_metrics(output: str, script_name: str) -> dict[str, str | int] | None:
+    """Lift a script's declared `KEY: value` markers out of its report.
+
+    Returns None for a script that declares no metrics, so the key is only
+    present where it means something. The first line that starts with the
+    marker wins; command echo lines start with "$ " and never match. Whole
+    numbers become ints, everything else (paths, "unknown", "none") stays a
+    string, and a marker the run never printed is left out.
+    """
+    keys = METRIC_KEYS.get(script_name)
+    if keys is None:
+        return None
+    metrics: dict[str, str | int] = {}
+    for key in keys:
+        m = re.search(rf"^{re.escape(key)}: (.*)$", output, re.MULTILINE)
+        if m is None:
+            continue
+        value = m.group(1).strip()
+        metrics[key.lower()] = int(value) if _INT_RE.match(value) else value
+    return metrics
 
 
 def summarize_coverage(checks: list[CheckResult]) -> CoverageSummary:
@@ -356,7 +412,9 @@ def run_diagnostic_structured(script_name: str, **kwargs) -> DiagnosticResult:
     take precedence, and a script that exited non-zero reports `error` with
     its partial report under the same severity precedence. None of these
     partial runs are recorded as baselines. `checks` and `coverage` expose
-    per-probe evidence independently of finding severity.
+    per-probe evidence independently of finding severity. Scripts listed in
+    METRIC_KEYS also return `metrics`: their normalized values as a small
+    dict, present whether or not the prose report is included.
     """
     compare_last = bool(kwargs.pop("compare_last", False))
     include_report = bool(kwargs.pop("include_report", True))
@@ -387,6 +445,9 @@ def run_diagnostic_structured(script_name: str, **kwargs) -> DiagnosticResult:
         "coverage": summarize_coverage(checks),
         "report": report if include_report else "",
     }
+    metrics = extract_metrics(report, script_name)
+    if metrics is not None:
+        result["metrics"] = metrics
     params = dict(kwargs)
     partial = timed_out or truncated or failed or incomplete_coverage
     if compare_last and partial:
