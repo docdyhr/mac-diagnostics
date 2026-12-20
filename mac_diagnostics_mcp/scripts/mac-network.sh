@@ -281,14 +281,44 @@ emit_findings() {
 
   gw_mac=$(val_of ARP_GATEWAY_MAC)
   gw_ip=$(val_of ARP_GATEWAY_IP)
-  if [[ -n "$gw_mac" && "$gw_mac" != "unknown" ]]; then
+  if [[ "$gw_mac" == "incomplete" ]]; then
+    finding WARN network "default gateway ${gw_ip:-?} has not answered ARP (its entry is incomplete) — it may be unreachable on the link; gateway identity was not checked"
+  elif [[ "$gw_mac" == "none" ]]; then
+    finding INFO network "no ARP entry for default gateway ${gw_ip:-?} (no reply, or nothing sent to it lately) — gateway identity was not checked"
+  elif [[ -n "$gw_mac" && "$gw_mac" != "unknown" ]]; then
     finding INFO network "default gateway ${gw_ip:-?} is at MAC ${gw_mac} (compare_last diffs flag gateway changes)"
+  fi
+  # An unread MAC or table is one finding, so one cause is not two WARNs.
+  local arp_unread="" arp_skipped=""
+  if [[ "$gw_mac" == "unknown" ]]; then
+    arp_unread="MAC address of default gateway ${gw_ip:-?}"
+    arp_skipped="gateway identity was not checked"
+  fi
+  if grep -q '^ARP_DUP_MAC: unknown$' "$report_file"; then
+    if [[ -n "$arp_unread" ]]; then
+      arp_unread="${arp_unread} and the ARP table"
+      arp_skipped="gateway identity and duplicate MACs were not checked"
+    else
+      arp_unread="ARP table"
+      arp_skipped="duplicate MACs (ARP spoofing) were not checked"
+    fi
+  fi
+  if [[ -n "$arp_unread" ]]; then
+    finding WARN network "${arp_unread} could not be read — ${arp_skipped}"
   fi
   while IFS= read -r line; do
     mac=${line#ARP_DUP_MAC: }
-    [[ "$mac" == "none" ]] && continue
+    [[ "$mac" == "none" || "$mac" == "unknown" ]] && continue
     finding WARN network "MAC ${mac} answers for multiple IPs — possible ARP spoofing (or a legitimate multi-IP device)"
   done < <(grep '^ARP_DUP_MAC: ' "$report_file" || true)
+
+  if grep -q '^LISTEN_TCP: unknown$' "$report_file"; then
+    if grep -q '^LISTEN_USER: ' "$report_file"; then
+      finding INFO network "listening TCP ports could not be read system-wide — only this user's listeners are shown (LISTEN_USER lines)"
+    else
+      finding INFO network "listening TCP ports could not be read system-wide — and lsof listed none for this user (none, or lsof failed)"
+    fi
+  fi
 
   while IFS= read -r line; do
     proc=${line#PORT53_PROC: }
@@ -324,6 +354,12 @@ Suggested interpretation
 5. Proxy / PAC or ARP duplicate MAC warnings:
    -> On untrusted Wi-Fi treat unexpected proxies or duplicate gateway MACs as
       potential MITM and disconnect.
+6. ARP table or listening ports "could not be read":
+   -> Seen on macOS 27.3 when an ancestor process of this script is an
+      ad-hoc-signed program (a Homebrew bash first on PATH, or a terminal or
+      agent started by one): macOS then lists no ARP entry and no TCP socket.
+      It says nothing about the network. From a shell with no such ancestor,
+      try: PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/bash <this script>
 
 EOF
 }
@@ -493,20 +529,86 @@ run --timeout 15 "ARP table: gateway identity and duplicate MACs" \
     if [[ "$ROUTE_STATE" == found && "$ROUTE_FAMILY" == inet6 ]]; then
       echo "No IPv4 default route; the default route is IPv6 via $ROUTE_INTERFACE."
     fi
+    # Seen on macOS 27.3: a command gets no ARP entries when one of its
+    # ancestor processes is an ad-hoc-signed program, such as the uv Python
+    # running the MCP server. arp -an lists nothing and exits 0, and arp -n
+    # says "no entry" for a gateway that is there. So a table with no address
+    # in it is taken as unread when an interface on a broadcast network is
+    # active or the gateway is on one: the Mac this was found on lists its
+    # broadcast and multicast entries there. A Mac whose table really is
+    # empty then gets an unknown check, the cheaper of the two mistakes.
+    tbl_rc=0
+    tbl=$(arp -an 2>/dev/null) || tbl_rc=$?
+    macs=$(printf "%s\n" "$tbl" | grep -oE " at ([0-9a-f]{1,2}:){5}[0-9a-f]{1,2}" || true)
+    # ifconfig always lists at least lo0: nothing from it is not "no LAN".
+    ifall=$(ifconfig 2>/dev/null || true)
+    lan=$(printf "%s\n" "$ifall" | awk "/^[a-z]/ {b = 0} /inet [0-9.]+ .*broadcast/ {b = 1} /status: active/ && b {n++; b = 0} END {print n + 0}" || true)
+    # A point-to-point default route (a tunnel) has a gateway and no ARP entry.
+    p2p="" ifline=""
     if [[ -n "$gw" ]]; then
-      mac=$(arp -n "$gw" 2>/dev/null | grep -oE "([0-9a-f]{1,2}:){5}[0-9a-f]{1,2}" | head -1 || true)
-      echo "ARP_GATEWAY_MAC: ${mac:-unknown}"
+      ifline=$(ifconfig "$ROUTE_INTERFACE" 2>/dev/null | awk "NR == 1" || true)
+      case "$ifline" in
+        *POINTOPOINT*) p2p=1 ;;
+      esac
     fi
-    dup=$(arp -an 2>/dev/null | grep -oE " at ([0-9a-f]{1,2}:){5}[0-9a-f]{1,2}" \
-      | grep -vE " at (ff:ff:ff:ff:ff:ff|1:0:5e:|0?1:0:5e:|33:33:)" \
-      | sort | uniq -d | head -5 || true)
-    if [[ -n "$dup" ]]; then
-      echo "$dup" | sed "s/^ at /ARP_DUP_MAC: /"
+    tbl_unread=""
+    if [[ $tbl_rc -ne 0 ]]; then
+      tbl_unread=1
+    elif [[ -z "$macs" && ( -z "$ifall" || "${lan:-0}" -gt 0 || ( -n "$gw" && -z "$p2p" ) ) ]]; then
+      tbl_unread=1
+    fi
+    mac_unread=""
+    if [[ -n "$gw" && -n "$p2p" ]]; then
+      echo "Default route is point-to-point ($ROUTE_INTERFACE): its gateway has no ARP entry."
+    elif [[ -n "$gw" ]]; then
+      # The address counts only from an arp that exited 0. arp saying it has
+      # none is an answer only when the table was read and the interface is
+      # known not to be point-to-point: "incomplete" (arp exits 0) is a
+      # request with no reply, "none" (arp exits 1) is no entry at all: no
+      # reply, or nothing sent lately.
+      arp_rc=0
+      arp_out=$(arp -n "$gw" 2>/dev/null) || arp_rc=$?
+      mac=$(printf "%s\n" "$arp_out" | grep -oE "([0-9a-f]{1,2}:){5}[0-9a-f]{1,2}" | awk "NR == 1" || true)
+      absent=""
+      if [[ -z "$mac" && -z "$tbl_unread" && -n "$ifline" ]]; then
+        case "$arp_rc:$arp_out" in
+          0:*"(incomplete)"*) absent=incomplete ;;
+          1:*"no entry"*) absent=none ;;
+        esac
+      fi
+      if [[ -n "$mac" && $arp_rc -eq 0 ]]; then
+        echo "ARP_GATEWAY_MAC: $mac"
+      elif [[ -n "$absent" ]]; then
+        echo "ARP_GATEWAY_MAC: $absent"
+      else
+        echo "ARP_GATEWAY_MAC: unknown"
+        mac_unread=1
+      fi
+    fi
+    if [[ -n "$tbl_unread" ]]; then
+      echo "ARP_DUP_MAC: unknown"
     else
-      echo "ARP_DUP_MAC: none"
+      dup=$(printf "%s\n" "$macs" \
+        | grep -vE " at (ff:ff:ff:ff:ff:ff|1:0:5e:|0?1:0:5e:|33:33:)" \
+        | sort | uniq -d | awk "NR <= 5" || true)
+      if [[ -n "$dup" ]]; then
+        echo "$dup" | sed "s/^ at /ARP_DUP_MAC: /"
+      else
+        echo "ARP_DUP_MAC: none"
+      fi
     fi
+    reason=""
     if [[ "$ROUTE_V4_STATE" == unknown ]]; then
-      echo "CHECK_STATE: unknown default gateway could not be determined"
+      reason="default gateway could not be determined"
+    fi
+    if [[ -n "$mac_unread" ]]; then
+      reason="${reason:+$reason; }gateway MAC could not be read"
+    fi
+    if [[ -n "$tbl_unread" ]]; then
+      reason="${reason:+$reason; }ARP table could not be read"
+    fi
+    if [[ -n "$reason" ]]; then
+      echo "CHECK_STATE: unknown $reason"
     fi
   ' _ "$SCRIPT_DIR"
 
@@ -598,8 +700,44 @@ run --timeout 15 "User processes with port-53 (DNS) sockets" \
     fi
   '
 
+# netstat lists every TCP listener on the Mac, lsof only this user's. Seen on
+# macOS 27.3: netstat gets no TCP row at all, with exit 0, when one of its
+# ancestor processes is an ad-hoc-signed program (the uv Python running the
+# MCP server). A Mac in use is assumed to have TCP sockets open, so no row is
+# taken as unread, not as "no listener": the check is unknown and lsof's list
+# is shown instead. A Mac with no TCP socket at all gets an unknown check.
+# shellcheck disable=SC2016
 run --timeout 15 "Listening ports" \
-  bash -c "netstat -an | grep -i listen | sort | head -40"
+  bash -c '
+    rc=0
+    out=$(netstat -an 2>/dev/null) || rc=$?
+    tcp_rows=$(printf "%s\n" "$out" | grep -cE "^tcp" || true)
+    if [[ $rc -eq 0 && "${tcp_rows:-0}" -gt 0 ]]; then
+      listen=$(printf "%s\n" "$out" | grep -E "^tcp.*LISTEN" | sort || true)
+      n=0
+      if [[ -n "$listen" ]]; then
+        echo "$listen" | awk "NR <= 40"
+        n=$(printf "%s\n" "$listen" | grep -c "" || true)
+      fi
+      echo "LISTEN_TCP: $n"
+      exit 0
+    fi
+    if [[ $rc -ne 0 ]]; then
+      why="netstat exited $rc"
+    else
+      why="netstat listed no TCP sockets"
+    fi
+    echo "System-wide listeners could not be read ($why)."
+    user_listen=$(lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null | awk "NR > 1 {print \$1, \$9}" | sort -u | awk "NR <= 40" || true)
+    if [[ -n "$user_listen" ]]; then
+      echo "Listeners this user owns (lsof); system services are not in this list:"
+      echo "$user_listen" | sed "s/^/LISTEN_USER: /"
+    else
+      echo "lsof listed no listener for this user either (none, or lsof failed)."
+    fi
+    echo "LISTEN_TCP: unknown"
+    echo "CHECK_STATE: unknown system-wide TCP listeners could not be read ($why)"
+  '
 
 # Preserve timing detail, but normalize transport failure separately from an
 # HTTP response. curl's HTTP 000 on failure is not an HTTP server response.

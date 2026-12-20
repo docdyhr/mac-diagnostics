@@ -330,12 +330,26 @@ publishing, no tokens).
   GitHub's `macos-latest`; older releases are expected to work but are
   not tested. Newer tools are used when present (`xprotect version` on
   macOS 15+) with a fallback otherwise.
-- Bash (system `/bin/bash` 3.2+ works out of the box; timeouts fall back to `/usr/bin/perl` when `timeout` is absent)
+- Bash (system `/bin/bash` 3.2+ works out of the box; timeouts use `/usr/bin/timeout` when present, else `timeout` or `gtimeout` on `PATH`, else `/usr/bin/perl`)
 - Standard macOS tools: `pmset`, `log`, `launchctl`, `system_profiler`, `ioreg`, `notifyutil`; `osascript` only for `--login-items`
 - `python3` (Command Line Tools or Homebrew) for parsing MCP client configs in `mac-mcp-servers.sh`; without it the script reports the gap instead of failing
 - Python ≥ 3.11 and `fastmcp>=3.4.10,<5` — MCP server only
 
 Some commands return partial output depending on macOS privacy settings.
+
+On macOS 27.3 the ARP table and the system-wide list of TCP sockets were seen
+to be withheld from a command when one of its ancestor processes is an
+ad-hoc-signed program; the cause is not established. A Python installed by uv
+or Homebrew can be one (it was on the Mac where this was found). When such a
+Python runs the MCP server, `investigate_network` reports the gateway MAC,
+duplicate MACs and listening ports as `unknown`, and `security_audit` reports
+that sharing services were not assessed, on every run. The routing table and
+the `netstat` fallback of the established-connections section of
+`investigate_network` are incomplete there too, without saying so. On the Mac
+where this was found (macOS 27.3), the ARP table and the listening ports were
+read when no ad-hoc-signed program was among the scripts' ancestors: from a
+shell started by Apple's or developer-signed programs, as
+`PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/bash mac_diagnostics_mcp/scripts/mac-network.sh --stdout`.
 
 ## Privacy note
 
