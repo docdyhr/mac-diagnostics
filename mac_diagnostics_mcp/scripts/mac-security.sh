@@ -175,15 +175,17 @@ init_report "mac-security" "macOS Security Audit Report"
 # shellcheck disable=SC2016
 run "Core system protection (FileVault / SIP / Gatekeeper)" \
   bash -c '
-    # An answer is recognised by its text, not the exit status: spctl exits 1
-    # when it answers "assessments disabled". The answer is the first line,
-    # which is the line emit_findings reads. Anything else is "unknown"; the
-    # raw text follows indented, so it is never read as a marker.
+    # An answer is its text on the first line (the line emit_findings reads).
+    # The reassuring answer (on / enabled) also needs an exit status the tool
+    # gives for it: the same text from a tool that then failed is not a
+    # reading. The alarming answer (off / disabled / custom configuration) is
+    # kept whatever the exit status, so a real one is never turned into
+    # "unknown". Anything else is "unknown"; the raw text follows indented,
+    # so it is never read as a marker.
     unread=""
     report() {
-      local key="$1" label="$2" pattern="$3" raw="$4" first
-      first=$(printf "%s\n" "$raw" | sed -n 1p)
-      if grep -qE "$pattern" <<< "$first"; then
+      local key="$1" label="$2" raw="$3" answered="$4"
+      if [[ "$answered" == yes ]]; then
         echo "$key: $raw"
       else
         echo "$key: unknown"
@@ -191,10 +193,41 @@ run "Core system protection (FileVault / SIP / Gatekeeper)" \
         unread="${unread:+$unread, }$label"
       fi
     }
-    report FILEVAULT FileVault "^FileVault is (On|Off)" "$(fdesetup status 2>/dev/null || true)"
-    # "unknown (Custom Configuration)" is csrutil answering: SIP is partly off.
-    report SIP SIP "status: (enabled|disabled|unknown \(Custom Configuration\))" "$(csrutil status 2>/dev/null || true)"
-    report GATEKEEPER Gatekeeper "^assessments (enabled|disabled)" "$(spctl --status 2>/dev/null || true)"
+    first_line() { printf "%s\n" "$1" | sed -n 1p; }
+
+    # fdesetup(8) documents exit 0 for success, 1 for "FileVault is Off" and
+    # 2 for "On but Busy"; every other status is an error.
+    rc=0; raw=$(fdesetup status 2>/dev/null) || rc=$?
+    answered=no
+    case "$(first_line "$raw")" in
+      "FileVault is On"*) if (( rc == 0 || rc == 2 )); then answered=yes; fi ;;
+      "FileVault is Off"*) answered=yes ;;
+    esac
+    report FILEVAULT FileVault "$raw" "$answered"
+
+    # csrutil documents no exit statuses; its "enabled" answer comes with
+    # exit 0. "disabled" and either "(Custom Configuration)" wording (SIP is
+    # partly off) are the alarming answers; any other "enabled" line is what
+    # emit_findings reads as enabled.
+    rc=0; raw=$(csrutil status 2>/dev/null) || rc=$?
+    answered=no
+    first=$(first_line "$raw")
+    if grep -qE "status: (disabled|(enabled|unknown) \(Custom Configuration\))" <<< "$first"; then
+      answered=yes
+    elif grep -qE "status: enabled" <<< "$first"; then
+      if (( rc == 0 )); then answered=yes; fi
+    fi
+    report SIP SIP "$raw" "$answered"
+
+    # spctl(8): 0 on success, 1 when an operation failed, 2 on bad arguments.
+    # It exits 1 when it answers "assessments disabled".
+    rc=0; raw=$(spctl --status 2>/dev/null) || rc=$?
+    answered=no
+    case "$(first_line "$raw")" in
+      "assessments enabled"*) if (( rc == 0 )); then answered=yes; fi ;;
+      "assessments disabled"*) answered=yes ;;
+    esac
+    report GATEKEEPER Gatekeeper "$raw" "$answered"
     if [[ -n "$unread" ]]; then
       echo "CHECK_STATE: unknown $unread could not be determined"
     fi

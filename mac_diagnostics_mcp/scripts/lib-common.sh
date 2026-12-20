@@ -194,7 +194,10 @@ findings_view() {
 # read-only system snapshot (~10% full); data lives on the Data volume, so
 # `df /` badly under-reports how full the disk is.
 boot_data_volume() {
-  if [[ -d /System/Volumes/Data ]] && df /System/Volumes/Data >/dev/null 2>&1; then
+  # The directory decides. A df that fails on it is a failed read of the Data
+  # volume (boot_disk_pct then says "unknown"), not a reason to report the
+  # sealed system volume in its place.
+  if [[ -d /System/Volumes/Data ]]; then
     echo /System/Volumes/Data
   else
     echo /
@@ -289,10 +292,13 @@ KEEP_AWAKE_PS_CMD='ps -axo pid=,%cpu=,%mem=,comm= 2>/dev/null | grep -Ei "docker
 # shellcheck disable=SC2016,SC2034  # used by the sourcing scripts
 NON_APPLE_LAUNCHCTL_CMD='ll=$(launchctl list 2>/dev/null) || exit 1; printf "%s\n" "$ll" | awk "NR > 1 && \$3 !~ /(^|\\.)com\\.apple\\./" | sort -k3'
 
-# Percentage used of the boot data volume: digits, or "unknown".
+# Percentage used of the boot data volume: digits, or "unknown". df's exit
+# status is read before its output: piped straight into awk, a df that
+# printed a row and then failed still supplied a percentage.
 boot_disk_pct() {
-  local pct
-  pct=$(df -H "$(boot_data_volume)" 2>/dev/null | awk 'NR==2 {gsub(/%/, "", $5); print $5}')
+  local out pct
+  out=$(df -H "$(boot_data_volume)" 2>/dev/null) || { echo unknown; return 0; }
+  pct=$(awk 'NR==2 {gsub(/%/, "", $5); print $5}' <<< "$out")
   if [[ "$pct" =~ ^[0-9]+$ ]]; then echo "$pct"; else echo unknown; fi
 }
 
@@ -550,6 +556,10 @@ python_usable() {
 # errors emit `NPM_OUTDATED_COUNT: unknown` instead of counting `npm error`
 # lines as outdated packages. An unknown count also declares the enclosing
 # check unknown (CHECK_STATE, read by `run`; plain report text elsewhere).
+# npm exits 1 when it lists outdated packages and 0 when there are none
+# (older npm: 0 either way), so a failed read is: any other exit status, a
+# non-zero exit with nothing listed, or output that is not npm's JSON object
+# of one object per package.
 # Usage: check_npm_outdated <npm binary> <prefix> [timeout seconds]
 check_npm_outdated() {
   local result
@@ -563,6 +573,9 @@ check_npm_outdated() {
 _check_npm_outdated() {
   local npm_bin="$1" prefix="$2" secs="${3:-30}"
   local out_file err_file rc=0
+  # The first N lines of a file, each ended with a newline (head keeps a
+  # missing final newline missing, which glues the marker onto that line).
+  _npm_lines() { awk -v n="$1" 'NR <= n' "$2"; }
   out_file=$(mktemp "${TMPDIR:-/tmp}/mac-diag-npm-out.XXXXXX")
   err_file=$(mktemp "${TMPDIR:-/tmp}/mac-diag-npm-err.XXXXXX")
   run_with_timeout "$secs" "$npm_bin" outdated -g --json --prefix "$prefix" >"$out_file" 2>"$err_file" || rc=$?
@@ -571,20 +584,31 @@ _check_npm_outdated() {
     echo "npm outdated timed out or was interrupted (exit $rc)"
     echo "NPM_OUTDATED_COUNT: unknown"
   elif grep -q '"error"[[:space:]]*:' "$out_file" 2>/dev/null; then
-    head -20 "$out_file"
-    [[ -s "$err_file" ]] && head -10 "$err_file"
+    _npm_lines 20 "$out_file"
+    [[ -s "$err_file" ]] && _npm_lines 10 "$err_file"
     echo "NPM_OUTDATED_COUNT: unknown"
   elif (( rc != 0 )) && [[ ! -s "$out_file" ]]; then
-    [[ -s "$err_file" ]] && head -20 "$err_file"
+    [[ -s "$err_file" ]] && _npm_lines 20 "$err_file"
+    echo "NPM_OUTDATED_COUNT: unknown"
+  elif (( rc > 1 )); then
+    echo "npm outdated exited $rc"
     echo "NPM_OUTDATED_COUNT: unknown"
   elif python_usable; then
-    python3 - "$out_file" << 'PYEOF' || echo "NPM_OUTDATED_COUNT: unknown"
+    python3 - "$out_file" "$rc" << 'PYEOF' || echo "NPM_OUTDATED_COUNT: unknown"
 import json, sys
 try:
     raw = open(sys.argv[1], encoding="utf-8").read().strip()
     data = json.loads(raw) if raw else {}
-    if not isinstance(data, dict) or "error" in data:
+    if (
+        not isinstance(data, dict)
+        or "error" in data
+        or not all(isinstance(v, (dict, list)) for v in data.values())
+    ):
         print(raw[:1000])
+        print("NPM_OUTDATED_COUNT: unknown")
+        sys.exit(0)
+    if not data and sys.argv[2] != "0":
+        print(f"npm outdated exited {sys.argv[2]} without listing a package")
         print("NPM_OUTDATED_COUNT: unknown")
         sys.exit(0)
     if data:
@@ -603,14 +627,28 @@ except Exception as exc:
     print("NPM_OUTDATED_COUNT: unknown")
 PYEOF
   else
-    if [[ -s "$out_file" ]]; then
-      head -100 "$out_file"
-      local count
-      count=$(grep -c '"current"[[:space:]]*:' "$out_file" || true)
+    # No usable Python: check the shape by hand. The listing is one JSON
+    # object with a "latest" version string per package ("current" is missing
+    # for a package that is not installed; a package named "latest" has an
+    # object, not a string, after its name); "{}" or no output is none.
+    local compact count
+    compact=$(tr -d '[:space:]' < "$out_file")
+    count=$(grep -o '"latest"[[:space:]]*:[[:space:]]*"' "$out_file" | wc -l | tr -d '[:space:]' || true)
+    count=${count:-0}
+    if [[ -z "$compact" || "$compact" == "{}" ]]; then
+      if (( rc == 0 )); then
+        echo "All global npm packages are up to date."
+        echo "NPM_OUTDATED_COUNT: 0"
+      else
+        echo "npm outdated exited $rc without listing a package"
+        echo "NPM_OUTDATED_COUNT: unknown"
+      fi
+    elif [[ "$compact" == "{"*"}" ]] && (( count > 0 )); then
+      _npm_lines 100 "$out_file"
       echo "NPM_OUTDATED_COUNT: $count"
     else
-      echo "All global npm packages are up to date."
-      echo "NPM_OUTDATED_COUNT: 0"
+      _npm_lines 20 "$out_file"
+      echo "NPM_OUTDATED_COUNT: unknown"
     fi
   fi
   rm -f "$out_file" "$err_file"

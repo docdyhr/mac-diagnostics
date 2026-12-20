@@ -123,11 +123,16 @@ run "Time Machine status" \
 # shellcheck disable=SC2016
 run "Time Machine destinations" \
   bash -c '
-    out=$(tmutil destinationinfo 2>&1 || true)
+    # A destination listing counts only from a tmutil that succeeded. "No
+    # destination" is tmutil answering, whatever it exits with (as in
+    # backup_audit), but not when the words are a destination name on a
+    # listing line.
+    rc=0
+    out=$(tmutil destinationinfo 2>&1) || rc=$?
     echo "$out"
-    if printf "%s\n" "$out" | grep -qE "^(Name|Mount Point)[[:space:]]*:"; then
+    if (( rc == 0 )) && printf "%s\n" "$out" | grep -qE "^(Name|Mount Point)[[:space:]]*:"; then
       echo "TM_DESTINATION: configured"
-    elif printf "%s\n" "$out" | grep -qi "no destination"; then
+    elif printf "%s\n" "$out" | grep -vE "^[A-Za-z ]+[[:space:]]+: " | grep -qi "no destination"; then
       echo "TM_DESTINATION: none"
     else
       echo "TM_DESTINATION: unknown"

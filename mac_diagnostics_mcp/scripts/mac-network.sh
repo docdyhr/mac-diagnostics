@@ -57,6 +57,11 @@ emit_findings() {
   net_iface=$(val_of NET_INTERFACE)
   net_link=$(val_of NET_LINK)
   net_ip=$(val_of NET_IP)
+  if [[ "$(val_of NET_ROUTE_FAMILY)" == "inet6" ]]; then
+    # Normal on an IPv6-only network; on a dual-stack one it is why IPv4
+    # destinations fail while the interface below looks healthy.
+    finding INFO network "no IPv4 default route — the default route is IPv6 only (via ${net_iface:-unknown})"
+  fi
   if [[ "$net_iface" == "none" ]]; then
     finding WARN network "no default-route interface found — local interface, link, and IP configuration need attention"
   elif [[ "$net_iface" == "unknown" ]]; then
@@ -345,17 +350,18 @@ run --timeout 15 "Network information (scutil --nwi)" \
 run --timeout 15 "Layered connectivity: default interface, link and IP" \
   bash -c '
     # shellcheck source=mac_diagnostics_mcp/scripts/lib-network.sh
-    source "$1/lib-network.sh"
-    route_rc=0
-    route_raw=$(route -n get default 2>&1) || route_rc=$?
+    source "$1/lib-network.sh" || exit 1
+    network_default_route
     ifconfig_rc=0
     ifconfig_raw=""
-    iface=$(printf "%s\n" "$route_raw" | awk "/^[[:space:]]*interface:/ {print \$2; exit}")
-    if (( route_rc == 0 )) && [[ "$iface" =~ ^[a-z][a-z0-9]*$ ]]; then
-      ifconfig_raw=$(ifconfig "$iface" 2>&1) || ifconfig_rc=$?
+    if [[ "$ROUTE_STATE" == found ]]; then
+      ifconfig_raw=$(ifconfig "$ROUTE_INTERFACE" 2>&1) || ifconfig_rc=$?
     fi
-    markers=$(network_normalize_interface "$route_rc" "$ifconfig_rc" "$route_raw" "$ifconfig_raw")
+    markers=$(network_normalize_interface "$ROUTE_RC" "$ifconfig_rc" "$ROUTE_RAW" "$ifconfig_raw")
     printf "%s\n" "$markers"
+    # inet6 means IPv4 has no default route and the interface above is the
+    # IPv6 one.
+    if [[ "$ROUTE_STATE" == found ]]; then echo "NET_ROUTE_FAMILY: $ROUTE_FAMILY"; fi
     # "none" is an answer (no default route); its link and IP have nothing
     # to describe, so only a named interface can leave them unread.
     if grep -q "^NET_INTERFACE: unknown" <<< "$markers"; then
@@ -387,11 +393,12 @@ run --timeout 15 "DNS answers: default resolver vs 1.1.1.1 vs macOS stack" \
 # shellcheck disable=SC2016
 run --timeout 15 "DNS config sources (manual / DHCP / effective)" \
   bash -c '
-    # "not in table" is route saying there is no default route: an answer.
-    route_rc=0
-    route_raw=$(route -n get default 2>&1) || route_rc=$?
-    if grep -q "not in table" <<< "$route_raw"; then route_rc=0; fi
-    iface=$(printf "%s\n" "$route_raw" | awk "/interface:/ {print \$2; exit}")
+    # shellcheck source=mac_diagnostics_mcp/scripts/lib-network.sh
+    source "$1/lib-network.sh" || exit 1
+    # The same reading of the default route as the other jobs (IPv4, then
+    # IPv6): no interface from a lookup that did not answer.
+    network_default_route
+    iface=$ROUTE_INTERFACE
     svc=""
     if [[ -n "$iface" ]]; then
       svc=$(networksetup -listnetworkserviceorder 2>/dev/null | awk -v dev="$iface" "
@@ -417,10 +424,9 @@ run --timeout 15 "DNS config sources (manual / DHCP / effective)" \
           else if (\$0 !~ /\\{/ && \$0 !~ /<array>/ && \$0 !~ /^[[:space:]]*[0-9]+[[:space:]]*:/) in_dns=0
         }
       " | sort -u | tr "\n" " " || true)
-    # No interface on a route lookup that answered is "none" (no default
-    # route; the lookups above then fell back to Wi-Fi / en0).
-    if (( route_rc == 0 )); then no_iface=none; else no_iface=unknown; fi
-    echo "DNSCFG_DHCP: ${dhcp:-unknown} (interface ${iface:-$no_iface})"
+    # Without an interface the lookups above fell back to Wi-Fi / en0: say
+    # whether that is because there is no default route or it was not read.
+    echo "DNSCFG_DHCP: ${dhcp:-unknown} (interface ${iface:-$ROUTE_STATE})"
     eff=$(scutil --dns 2>/dev/null | awk "
       /^DNS configuration \(for scoped queries\)/ { exit }
       /^resolver #1$/ { in_r1=1; next }
@@ -428,10 +434,10 @@ run --timeout 15 "DNS config sources (manual / DHCP / effective)" \
       in_r1 && /nameserver\[[0-9]+\]/ { print \$3 }
     " | sort -u | tr "\n" " " || true)
     echo "DNSCFG_EFFECTIVE: ${eff:-none}"
-    if (( route_rc != 0 )); then
+    if [[ "$ROUTE_STATE" == unknown ]]; then
       echo "CHECK_STATE: unknown default-route interface could not be determined"
     fi
-  '
+  ' _ "$SCRIPT_DIR"
 
 # shellcheck disable=SC2016
 run --timeout 15 "/etc/hosts non-default entries" \
@@ -474,14 +480,19 @@ run --timeout 15 "Configuration profiles" \
 # shellcheck disable=SC2016
 run --timeout 15 "ARP table: gateway identity and duplicate MACs" \
   bash -c '
-    # "not in table" is route saying there is no default route: an answer.
-    route_rc=0
-    route_raw=$(route -n get default 2>&1) || route_rc=$?
-    if grep -q "not in table" <<< "$route_raw"; then route_rc=0; fi
-    gw=$(printf "%s\n" "$route_raw" | awk "/gateway:/ {print \$2; exit}")
-    # No gateway on a route lookup that answered is "none", not unread.
-    if (( route_rc == 0 )); then no_gw=none; else no_gw=unknown; fi
+    # shellcheck source=mac_diagnostics_mcp/scripts/lib-network.sh
+    source "$1/lib-network.sh" || exit 1
+    network_default_route
+    # ARP is IPv4, so only the IPv4 lookup counts here: its gateway, "none"
+    # when it answered without one, "unknown" when it did not answer. What
+    # the IPv6 lookup said changes none of that.
+    gw=""
+    if [[ "$ROUTE_V4_STATE" == found ]]; then gw=$ROUTE_GATEWAY; fi
+    if [[ "$ROUTE_V4_STATE" == unknown ]]; then no_gw=unknown; else no_gw=none; fi
     echo "ARP_GATEWAY_IP: ${gw:-$no_gw}"
+    if [[ "$ROUTE_STATE" == found && "$ROUTE_FAMILY" == inet6 ]]; then
+      echo "No IPv4 default route; the default route is IPv6 via $ROUTE_INTERFACE."
+    fi
     if [[ -n "$gw" ]]; then
       mac=$(arp -n "$gw" 2>/dev/null | grep -oE "([0-9a-f]{1,2}:){5}[0-9a-f]{1,2}" | head -1 || true)
       echo "ARP_GATEWAY_MAC: ${mac:-unknown}"
@@ -494,10 +505,10 @@ run --timeout 15 "ARP table: gateway identity and duplicate MACs" \
     else
       echo "ARP_DUP_MAC: none"
     fi
-    if (( route_rc != 0 )); then
+    if [[ "$ROUTE_V4_STATE" == unknown ]]; then
       echo "CHECK_STATE: unknown default gateway could not be determined"
     fi
-  '
+  ' _ "$SCRIPT_DIR"
 
 # shellcheck disable=SC2016
 run --timeout 15 "System extensions" \
@@ -513,7 +524,7 @@ run --timeout 15 "System extensions" \
 run --timeout 15 "Connectivity: ping 1.1.1.1 (4 packets)" \
   bash -c '
     # shellcheck source=mac_diagnostics_mcp/scripts/lib-network.sh
-    source "$1/lib-network.sh"
+    source "$1/lib-network.sh" || exit 1
     rc=0
     raw=$(ping -c 4 1.1.1.1 2>&1) || rc=$?
     printf "%s\n" "$raw"
@@ -528,7 +539,7 @@ run --timeout 15 "Connectivity: ping 1.1.1.1 (4 packets)" \
 run --timeout 15 "Connectivity: ping 8.8.8.8 (4 packets)" \
   bash -c '
     # shellcheck source=mac_diagnostics_mcp/scripts/lib-network.sh
-    source "$1/lib-network.sh"
+    source "$1/lib-network.sh" || exit 1
     rc=0
     raw=$(ping -c 4 8.8.8.8 2>&1) || rc=$?
     printf "%s\n" "$raw"
@@ -546,7 +557,7 @@ run --timeout 15 "Connectivity: ping 8.8.8.8 (4 packets)" \
 run --timeout 15 "TCP connectivity: apple.com 443" \
   bash -c '
     # shellcheck source=mac_diagnostics_mcp/scripts/lib-network.sh
-    source "$1/lib-network.sh"
+    source "$1/lib-network.sh" || exit 1
     rc=0
     nc -z -G 5 -w 5 www.apple.com 443 >/dev/null 2>&1 || rc=$?
     network_normalize_tcp "$rc" </dev/null
@@ -596,7 +607,7 @@ run --timeout 15 "Listening ports" \
 run --timeout 15 "HTTPS latency and result (apple.com)" \
   bash -c '
     # shellcheck source=mac_diagnostics_mcp/scripts/lib-network.sh
-    source "$1/lib-network.sh"
+    source "$1/lib-network.sh" || exit 1
     rc=0
     out=$(curl -s -o /dev/null -w "HTTP %{http_code} — total %{time_total}s (DNS %{time_namelookup}s, connect %{time_connect}s, SSL %{time_appconnect}s)\n" --max-time 10 https://www.apple.com 2>/dev/null) || rc=$?
     printf "%s\n" "$out"

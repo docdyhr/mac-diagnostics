@@ -79,6 +79,67 @@ network_normalize_tcp() {
   echo "TCP_443_EXIT: $rc"
 }
 
+# What one `route -n get default` lookup said. Args: exit status, output
+# (stdout and stderr together). Prints:
+#   found    exit 0 and an "interface:" field
+#   none     "not in table" — route's answer when there is no such route,
+#            whatever it exits with — or exit 0 with no output
+#   unknown  a failed lookup, or output with no interface field
+network_route_state() {
+  local rc="$1" raw="$2" iface
+  if grep -q "not in table" <<< "$raw"; then
+    echo none
+  elif (( rc != 0 )); then
+    echo unknown
+  elif [[ -z "${raw//[[:space:]]/}" ]]; then
+    echo none
+  else
+    iface=$(printf '%s\n' "$raw" | awk '/^[[:space:]]*interface:/ {print $2; exit}')
+    if [[ "$iface" =~ ^[a-z][a-z0-9]*$ ]]; then echo found; else echo unknown; fi
+  fi
+}
+
+# Look up the default route: IPv4 first, then IPv6 when IPv4 answers that it
+# has none, so an IPv6-only network is not read as "no default route". Sets
+#   ROUTE_STATE      found | none | unknown (see network_route_state)
+#   ROUTE_FAMILY     inet | inet6: the lookup the state comes from
+#   ROUTE_RC         that lookup's exit status
+#   ROUTE_RAW        that lookup's output
+#   ROUTE_INTERFACE  the interface when found, else empty
+#   ROUTE_GATEWAY    the gateway when found and the route has one, else empty
+#   ROUTE_V4_STATE   what the IPv4 lookup alone said (ARP is IPv4)
+# IPv4 "none" stands only when the IPv6 lookup also answers "none". An
+# interface-scoped IPv6 route (flag IFSCOPE; every utun carries one, online
+# or not) is not the system default and counts as "none".
+# shellcheck disable=SC2034  # ROUTE_* are read by the jobs that source this
+network_default_route() {
+  local rc6=0 raw6 state6
+  ROUTE_FAMILY=inet
+  ROUTE_RC=0
+  ROUTE_RAW=$(route -n get default 2>&1) || ROUTE_RC=$?
+  ROUTE_STATE=$(network_route_state "$ROUTE_RC" "$ROUTE_RAW")
+  ROUTE_V4_STATE=$ROUTE_STATE
+  if [[ "$ROUTE_STATE" == none ]]; then
+    raw6=$(route -n get -inet6 default 2>&1) || rc6=$?
+    state6=$(network_route_state "$rc6" "$raw6")
+    if [[ "$state6" == found ]] && grep -qE "flags:.*IFSCOPE" <<< "$raw6"; then
+      state6=none
+    fi
+    if [[ "$state6" != none ]]; then
+      ROUTE_FAMILY=inet6
+      ROUTE_RC=$rc6
+      ROUTE_RAW=$raw6
+      ROUTE_STATE=$state6
+    fi
+  fi
+  ROUTE_INTERFACE=""
+  ROUTE_GATEWAY=""
+  if [[ "$ROUTE_STATE" == found ]]; then
+    ROUTE_INTERFACE=$(printf '%s\n' "$ROUTE_RAW" | awk '/^[[:space:]]*interface:/ {print $2; exit}')
+    ROUTE_GATEWAY=$(printf '%s\n' "$ROUTE_RAW" | awk '/^[[:space:]]*gateway:/ {print $2; exit}')
+  fi
+}
+
 network_normalize_interface() {
   local route_rc="$1" ifconfig_rc="$2" route_raw="$3" ifconfig_raw="$4"
   local iface
