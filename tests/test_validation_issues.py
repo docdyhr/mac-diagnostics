@@ -177,6 +177,219 @@ esac
     assert any("tmutil was refused permission" in d for d in warns)
 
 
+CONFIG_CHECK = "run_time_machine_configuration_and_status"
+
+HEALTHY_NO_DESTINATION = """#!/bin/sh
+case "$1" in
+  destinationinfo) echo "tmutil: No destinations configured." ;;
+  status) printf 'Backup session status:\\n{\\n    Running = 0;\\n}\\n' ;;
+  latestbackup) : ;;
+  listlocalsnapshots) : ;;
+esac
+"""
+
+
+def _stub_defaults(tmp_path: Path, body: str) -> None:
+    stub = tmp_path / "bin" / "defaults"
+    stub.write_text(body)
+    stub.chmod(0o755)
+
+
+def test_odd_auto_backup_value_makes_the_configuration_check_unknown(tmp_path):
+    """Same class as #31: the WARN said "could not be read", the check said ok."""
+    env, _ = _backup_env(tmp_path, HEALTHY_NO_DESTINATION, prefs=True)
+    _stub_defaults(tmp_path, "#!/bin/sh\necho maybe\n")
+    res = _run_backup(env)
+    assert "AUTO_BACKUP: unknown" in res.stdout
+    check = _checks(res.stdout)[CONFIG_CHECK]
+    assert check["result"] == "unknown"
+    assert check["reason"] == (
+        "Time Machine automatic-backup setting could not be determined"
+    )
+    warns = _details(extract_findings(res.stdout), "WARN", "backup")
+    assert any("automatic-backup setting could not be read" in d for d in warns)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read a mode-000 file")
+def test_unreadable_preferences_make_the_configuration_check_unknown(tmp_path):
+    """The live case: the preferences file exists but cannot be opened."""
+    env, _ = _backup_env(tmp_path, HEALTHY_NO_DESTINATION, prefs=True)
+    plist = Path(env["MAC_DIAG_TM_PREFS_DOMAIN"] + ".plist")
+    assert plist.exists()
+    plist.chmod(0o000)
+    try:
+        res = _run_backup(env)
+    finally:
+        plist.chmod(0o600)
+    assert "AUTO_BACKUP: unknown" in res.stdout
+    check = _checks(res.stdout)[CONFIG_CHECK]
+    assert check["result"] == "unknown"
+    assert "automatic-backup setting" in check["reason"]
+
+
+def test_absent_auto_backup_key_keeps_the_configuration_check_ok(tmp_path):
+    """not_set is a fact about the configuration, not a failed read."""
+    for prefs in (False, True):
+        root = tmp_path / f"prefs-{prefs}"
+        root.mkdir()
+        env, _ = _backup_env(root, HEALTHY_NO_DESTINATION, prefs=prefs)
+        res = _run_backup(env)
+        assert "AUTO_BACKUP: not_set" in res.stdout
+        assert _checks(res.stdout)[CONFIG_CHECK]["result"] == "ok"
+
+
+def test_unreadable_running_state_makes_the_configuration_check_unknown(tmp_path):
+    tmutil = HEALTHY_NO_DESTINATION.replace(
+        "status) printf 'Backup session status:\\n{\\n    Running = 0;\\n}\\n' ;;",
+        'status) echo "tmutil: status: Operation not permitted"; exit 1 ;;',
+    )
+    assert "Operation not permitted" in tmutil
+    env, _ = _backup_env(tmp_path, tmutil)
+    res = _run_backup(env)
+    assert "BACKUP_RUNNING: unknown" in res.stdout
+    check = _checks(res.stdout)[CONFIG_CHECK]
+    assert check["result"] == "unknown"
+    assert check["reason"] == "Time Machine running state could not be determined"
+
+
+def test_unreadable_reachability_makes_the_configuration_check_unknown(tmp_path):
+    """A configured destination whose mount point cannot be used for a probe."""
+    tmutil = """#!/bin/sh
+case "$1" in
+  destinationinfo)
+    printf 'Name          : Example Backup\\n'
+    printf 'Mount Point   : relative/ExampleBackup\\n'
+    ;;
+  status) printf 'Backup session status:\\n{\\n    Running = 0;\\n}\\n' ;;
+  latestbackup) echo "/Volumes/ExampleBackup/2026-12-19-030405.backup" ;;
+  listlocalsnapshots) : ;;
+esac
+"""
+    env, _ = _backup_env(tmp_path, tmutil)
+    res = _run_backup(env)
+    assert "DESTINATION_MOUNT_POINT: invalid" in res.stdout
+    assert "DESTINATION_REACHABILITY: unknown" in res.stdout
+    check = _checks(res.stdout)[CONFIG_CHECK]
+    assert check["result"] == "unknown"
+    assert check["reason"] == (
+        "Time Machine destination reachability could not be determined"
+    )
+
+
+def test_configuration_check_names_every_value_it_could_not_read(tmp_path):
+    """One CHECK_STATE line: the last one wins, so the reasons are joined."""
+    tmutil = """#!/bin/sh
+case "$1" in
+  destinationinfo) echo "tmutil: destinationinfo: Operation not permitted"; exit 1 ;;
+  status) echo "tmutil: status: Operation not permitted"; exit 1 ;;
+  latestbackup) : ;;
+  listlocalsnapshots) : ;;
+esac
+"""
+    env, _ = _backup_env(tmp_path, tmutil, prefs=True)
+    _stub_defaults(tmp_path, "#!/bin/sh\necho maybe\n")
+    res = _run_backup(env)
+    assert "DESTINATION: unknown" in res.stdout
+    check = _checks(res.stdout)[CONFIG_CHECK]
+    assert check["result"] == "unknown"
+    # Reachability follows from the unknown destination; it is not listed twice.
+    assert check["reason"] == (
+        "Time Machine destination, running state, automatic-backup setting "
+        "could not be determined"
+    )
+    declared = [
+        line
+        for line in res.stdout.splitlines()
+        if line.startswith("CHECK_STATE: unknown Time Machine ")
+    ]
+    assert len(declared) == 1, declared
+
+
+def _stub_log(tmp_path: Path, body: str) -> None:
+    stub = tmp_path / "bin" / "log"
+    stub.write_text(body)
+    stub.chmod(0o755)
+
+
+REFUSED_LOG = (
+    "#!/bin/sh\necho 'log: Could not open log store: Operation not permitted'\n"
+)
+
+
+def test_refused_failure_log_scan_is_an_unknown_check(tmp_path):
+    """`log show` can refuse with exit 0; the scan then read nothing."""
+    env, _ = _backup_env(tmp_path, HEALTHY_NO_DESTINATION)
+    _stub_log(tmp_path, REFUSED_LOG)
+    res = _run_backup(env, "--deep")
+    assert "BACKUP_FAILURE_LOG_STATE: unavailable" in res.stdout
+    assert "BACKUP_FAILURE_EVENTS: unknown" in res.stdout
+    check = _checks(res.stdout)["run_time_machine_failure_events_backupd_last_24h"]
+    assert check["result"] == "unknown"
+    assert check["reason"] == "backupd failure-event logs could not be read"
+
+
+_UNKNOWN_MARKER = re.compile(r"^[A-Z][A-Z_]*: unknown$")
+
+EVERYTHING_REFUSED = """#!/bin/sh
+echo "tmutil: $1: Operation not permitted"
+exit 1
+"""
+
+INVALID_MOUNT_POINT = """#!/bin/sh
+case "$1" in
+  destinationinfo)
+    printf 'Name          : Example Backup\\n'
+    printf 'Mount Point   : relative/ExampleBackup\\n'
+    ;;
+  status) echo "garbled" ;;
+  latestbackup) echo "/Volumes/ExampleBackup/not-a-backup-name" ;;
+  listlocalsnapshots) echo "unexpected line" ;;
+esac
+"""
+
+
+@pytest.mark.parametrize(
+    ("tmutil", "defaults", "min_unknown"),
+    [
+        (EVERYTHING_REFUSED, "#!/bin/sh\necho maybe\n", 6),
+        (INVALID_MOUNT_POINT, "#!/bin/sh\necho 2\n", 5),
+        (HEALTHY_NO_DESTINATION, "#!/bin/sh\necho maybe\n", 2),
+    ],
+    ids=["everything-refused", "invalid-mount-and-garbled", "odd-setting-and-log"],
+)
+def test_no_backup_probe_reports_ok_over_an_unknown_value(
+    tmp_path, tmutil, defaults, min_unknown
+):
+    """The class behind #31: a probe printed `X: unknown` and its check said ok.
+
+    Walks the report job by job (a CHECK line closes a job). It sees only the
+    values these three stub sets drive to `unknown`; a new marker needs a stub
+    that fails it.
+    """
+    env, _ = _backup_env(tmp_path, tmutil, prefs=True)
+    _stub_defaults(tmp_path, defaults)
+    _stub_log(tmp_path, REFUSED_LOG)
+    res = _run_backup(env, "--deep")
+    pending: list[str] = []
+    seen = 0
+    closed = 0
+    offenders = []
+    for line in res.stdout.splitlines():
+        if _UNKNOWN_MARKER.match(line):
+            pending.append(line)
+            seen += 1
+        elif line.startswith("CHECK:"):
+            closed += 1
+            if line.startswith("CHECK:OK:") and pending:
+                offenders.append((line, pending))
+            pending = []
+    # The fixture must actually produce unknown values, inside jobs.
+    assert seen >= min_unknown, res.stdout
+    assert closed >= 5
+    assert not pending, f"unknown markers outside any job: {pending}"
+    assert not offenders
+
+
 # --- #33: reports no longer embed script source, paths or raw tmutil text ---
 
 
@@ -296,6 +509,9 @@ def _backup_env(tmp_path: Path, tmutil: str, prefs: bool = False):
         "BACKUP_TEST_LOG_MARKER": str(log_marker),
         "MAC_DIAG_TM_PREFS_DOMAIN": str(domain),
     }
+    # With the full command echo the script body, marker literals included,
+    # is part of stdout, and an `in res.stdout` check could not fail.
+    env.pop("MAC_DIAG_FULL_COMMANDS", None)
     return env, log_marker
 
 

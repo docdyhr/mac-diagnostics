@@ -283,11 +283,13 @@ collect_backup_job "Time Machine configuration and status" 20 "$JOBS_DIR/config.
         df_raw=$(run_with_timeout 5 df -kP "$mount" 2>&1) || df_rc=$?
       fi
     fi
-    printf "%s\n" "$df_raw" | backup_normalize_destination_probe "$destination" "$mount_rc" "$df_rc" "$mount"
+    probe_markers=$(printf "%s\n" "$df_raw" | backup_normalize_destination_probe "$destination" "$mount_rc" "$df_rc" "$mount")
+    printf "%s\n" "$probe_markers"
 
     running_rc=0
     running_raw=$(tmutil status 2>&1) || running_rc=$?
-    printf "%s\n" "$running_raw" | backup_normalize_running "$running_rc"
+    running_markers=$(printf "%s\n" "$running_raw" | backup_normalize_running "$running_rc")
+    printf "%s\n" "$running_markers"
     # An absent AutoBackup key is a fact ("not_set"), a preferences file that
     # exists but cannot be opened is a failed read ("unknown").
     prefs="$2.plist"
@@ -300,10 +302,26 @@ collect_backup_job "Time Machine configuration and status" 20 "$JOBS_DIR/config.
     fi
     auto_rc=0
     auto_raw=$(defaults read "$2" AutoBackup 2>/dev/null) || auto_rc=$?
-    printf "%s\n" "$auto_raw" | backup_normalize_auto_backup "$auto_rc" "$prefs_state"
+    auto_markers=$(printf "%s\n" "$auto_raw" | backup_normalize_auto_backup "$auto_rc" "$prefs_state")
+    printf "%s\n" "$auto_markers"
     echo "RESTOREABILITY: not_assessed"
+    # Every value this job could not read is named in ONE CHECK_STATE line:
+    # only the last such line counts. Unknown reachability is listed only for
+    # a known destination; for an unknown one it says nothing new.
+    unread=""
     if [[ "$destination" == "unknown" ]]; then
-      echo "CHECK_STATE: unknown Time Machine destination could not be determined"
+      unread="destination"
+    elif grep -q "^DESTINATION_REACHABILITY: unknown" <<< "$probe_markers"; then
+      unread="destination reachability"
+    fi
+    if grep -q "^BACKUP_RUNNING: unknown" <<< "$running_markers"; then
+      unread="${unread:+$unread, }running state"
+    fi
+    if grep -q "^AUTO_BACKUP: unknown" <<< "$auto_markers"; then
+      unread="${unread:+$unread, }automatic-backup setting"
+    fi
+    if [[ -n "$unread" ]]; then
+      echo "CHECK_STATE: unknown Time Machine $unread could not be determined"
     fi
   ' _ "$SCRIPT_DIR" "$TM_PREFS_DOMAIN"
 
@@ -425,8 +443,15 @@ if (( failed_log_trigger )); then
       bytes=$(wc -c < "$raw_file" | tr -d " ")
       capped=0
       [[ "$bytes" =~ ^[0-9]+$ ]] && (( bytes >= 262144 )) && capped=1
-      backup_normalize_failed_attempts "$log_rc" "$capped" < "$raw_file"
+      failure_markers=$(backup_normalize_failed_attempts "$log_rc" "$capped" < "$raw_file")
+      printf "%s\n" "$failure_markers"
       echo "BACKUP_FAILURE_LOG_CAP_BYTES: 262144"
+      # A refusal that log show reports with exit 0: the scan ran and read
+      # nothing. (A timeout or error exits non-zero below, which is unknown
+      # already.)
+      if grep -q "^BACKUP_FAILURE_LOG_STATE: unavailable" <<< "$failure_markers"; then
+        echo "CHECK_STATE: unknown backupd failure-event logs could not be read"
+      fi
       if (( capped == 0 && log_rc != 0 )); then exit "$log_rc"; fi
       exit 0
     ' _ "$SCRIPT_DIR"
