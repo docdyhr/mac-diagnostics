@@ -128,9 +128,25 @@ only when the tool exited 0; where the tool always prints something
 (`networksetup -listallhardwareports`, `systemextensionsctl list`,
 `pmset -g assertions`, `pmset -g log`), no output is `unknown` too, and `scutil --proxy` must also show
 its `<dictionary>`. Non-empty output of the wrong shape is otherwise still
-read as an answer. Where the exit status is
-part of the answer (`spctl --status` exits 1 for "assessments disabled"),
-recognise the answer by its text, on the line `emit_findings` reads. A key missing from readable preferences is
+read as an answer, except where a test says so (`route -n get default` needs
+its `interface:` field, `npm outdated --json` a JSON object of objects). An
+answer is its text together with an exit status the tool gives for that
+answer: text that reads as an answer from a tool that then failed is
+`unknown` (`df`, a `tmutil destinationinfo` listing — its "no destination"
+sentence is an answer at any status — `npm outdated` exiting above 1 or
+non-zero with nothing listed). The security probes apply this to the
+reassuring answer only ("FileVault is On" needs 0 or 2, "assessments enabled"
+and SIP "enabled" need 0, matched on the line `emit_findings` reads): the
+alarming answer (Off, disabled, custom configuration) is kept whatever the
+exit status, so a real one is never turned into `unknown`. Every job that
+needs the default route calls `network_default_route` (`lib-network.sh`):
+IPv4, then IPv6 when IPv4 has none (an interface-scoped IPv6 route is not the
+default), with one state (`found` / `none` / `unknown`) for all of them and
+`ROUTE_V4_STATE` for ARP, which is IPv4 only. Source a library inside a
+`bash -c` job as `source … || exit 1`, so a failed source cannot read as an
+answer (every job in `mac-network.sh` does; jobs in the other scripts predate
+this). Print a file's first lines before a marker with `awk 'NR <= n'`, not
+`head`: a last line without a newline otherwise swallows the marker. A key missing from readable preferences is
 `not_set` / `not-set`, from unreadable ones `unknown`; tests point
 `MAC_DIAG_SU_PREFS_DOMAIN` and `MAC_DIAG_LOGINWINDOW_PREFS_DOMAIN` away from
 this Mac's own preferences. A pre-computed section (`append_job_section`) has

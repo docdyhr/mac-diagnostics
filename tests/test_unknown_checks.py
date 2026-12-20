@@ -887,3 +887,520 @@ finish_report
     check = _check(res.stdout, "npm_outdated")
     assert check["result"] == "unknown"
     assert check["reason"] == "npm outdated count could not be read"
+
+
+# --- an answer followed by a failure ------------------------------------------
+#
+# The tests above fail a tool outright. These cover the narrower case a review
+# of PR #47 raised: the tool prints something that reads as an answer and then
+# exits with a status that answer never comes with, or prints something that
+# is not its answer at all. Each has a partner that keeps the real answer.
+
+FAILED_DF = _say(DF_OK, rc=1)
+
+
+@pytest.mark.parametrize(
+    ("script", "stubs"),
+    [
+        ("mac-quick-health.sh", QUICK_STUBS),
+        ("mac-disk-health.sh", {**DISK_STUBS, "tmutil": TMUTIL_NOTHING}),
+    ],
+    ids=["quick-health", "disk-health"],
+)
+def test_failed_df_is_not_a_usage_figure(script, stubs, tmp_path):
+    """df printed a row and then failed: the percentage on it is not a reading."""
+    out = _run(script, tmp_path, {**stubs, "df": FAILED_DF})
+    assert "BOOT_DISK_PCT: unknown" in out
+    assert "BOOT_DISK_PCT: 42" not in out
+    check = _check(out, "disk_free_space")
+    assert check["result"] == "unknown"
+    assert check["reason"] == "boot data volume usage could not be read"
+
+
+TM_DESTINATION = (
+    "Name          : Backups\nKind          : Local\nMount Point   : /Volumes/Backups"
+)
+
+
+def _tmutil(destination: str, rc: int = 0) -> str:
+    return (
+        '#!/bin/sh\ncase "$1" in\n  destinationinfo)\n'
+        f"    cat <<'STUB_EOF'\n{destination}\nSTUB_EOF\n    exit {rc} ;;\n"
+        '  listlocalsnapshots) echo "Snapshots for disk /:" ;;\nesac\nexit 0\n'
+    )
+
+
+# df works everywhere except on the Data volume itself.
+DF_DATA_FAILS = (
+    '#!/bin/sh\nfor a in "$@"; do\n'
+    '  if [ "$a" = "/System/Volumes/Data" ]; then\n'
+    '    echo "df: /System/Volumes/Data: Input/output error" >&2; exit 1\n  fi\n'
+    f"done\ncat <<'STUB_EOF'\n{DF_OK}\nSTUB_EOF\n"
+)
+
+
+@pytest.mark.skipif(
+    not Path("/System/Volumes/Data").is_dir(), reason="no separate Data volume"
+)
+def test_unreadable_data_volume_is_not_replaced_by_the_system_volume(tmp_path):
+    """A df that fails on the Data volume must not fall back to "/" (42% here)."""
+    out = _run("mac-quick-health.sh", tmp_path, {**QUICK_STUBS, "df": DF_DATA_FAILS})
+    assert "BOOT_DISK_PCT: unknown" in out
+    assert "BOOT_DISK_PCT: 42" not in out
+    assert _check(out, "disk_free_space")["result"] == "unknown"
+
+
+def test_disk_failed_destinationinfo_is_not_a_configured_destination(tmp_path):
+    out = _run(
+        "mac-disk-health.sh",
+        tmp_path,
+        {**DISK_STUBS, "tmutil": _tmutil(TM_DESTINATION, rc=1)},
+    )
+    assert "TM_DESTINATION: unknown" in out
+    assert "TM_DESTINATION: configured" not in out
+    check = _check(out, "time_machine_destinations")
+    assert check["result"] == "unknown"
+    assert any(
+        "destination configuration could not be determined" in d
+        for d in _details(out, "WARN")
+    )
+
+
+def test_disk_failed_destinationinfo_name_is_not_a_no_destination_answer(tmp_path):
+    """A listing from a failed tmutil whose name says "no destination"."""
+    tmutil = _tmutil("Name          : No Destination Disk", rc=1)
+    out = _run("mac-disk-health.sh", tmp_path, {**DISK_STUBS, "tmutil": tmutil})
+    assert "TM_DESTINATION: unknown" in out
+    assert "TM_DESTINATION: none" not in out
+    assert _check(out, "time_machine_destinations")["result"] == "unknown"
+
+
+@pytest.mark.parametrize(
+    ("destination", "rc", "marker"),
+    [
+        (TM_DESTINATION, 0, "TM_DESTINATION: configured"),
+        ("tmutil: No destinations configured.", 0, "TM_DESTINATION: none"),
+        # The same rule as backup_audit: tmutil's "no destination" is its
+        # answer whatever it exits with.
+        ("tmutil: No destinations configured.", 1, "TM_DESTINATION: none"),
+        # The words as a destination name are not tmutil's answer.
+        ("Name          : No Destination Disk", 0, "TM_DESTINATION: configured"),
+    ],
+    ids=["configured", "none", "none-exit-1", "named-no-destination"],
+)
+def test_disk_destinationinfo_answers_are_ok_checks(destination, rc, marker, tmp_path):
+    out = _run(
+        "mac-disk-health.sh",
+        tmp_path,
+        {**DISK_STUBS, "tmutil": _tmutil(destination, rc)},
+    )
+    assert marker in out
+    assert _check(out, "time_machine_destinations")["result"] == "ok"
+
+
+@pytest.mark.parametrize(
+    ("tool", "text", "rc", "marker", "label", "answer"),
+    [
+        # fdesetup documents 0 and 2 (On but busy) for "On"; 1 is "Off" and
+        # 11 an authentication error.
+        (
+            "fdesetup",
+            "FileVault is On.",
+            11,
+            "FILEVAULT",
+            "FileVault",
+            "FileVault is on",
+        ),
+        (
+            "fdesetup",
+            "FileVault is On.",
+            1,
+            "FILEVAULT",
+            "FileVault",
+            "FileVault is on",
+        ),
+        # spctl exits 1 when an operation failed.
+        ("spctl", "assessments enabled", 1, "GATEKEEPER", "Gatekeeper", "are enabled"),
+        (
+            "csrutil",
+            "System Integrity Protection status: enabled.",
+            1,
+            "SIP",
+            "SIP",
+            "SIP) is enabled",
+        ),
+        # Any "enabled" line that is not a custom configuration reads as
+        # enabled in emit_findings, so it needs the clean exit too.
+        (
+            "csrutil",
+            "System Integrity Protection status: enabled (Apple Internal).",
+            1,
+            "SIP",
+            "SIP",
+            "SIP) is enabled",
+        ),
+    ],
+    ids=[
+        "filevault-on-exit-11",
+        "filevault-on-exit-1",
+        "gatekeeper-enabled-exit-1",
+        "sip-enabled-exit-1",
+        "sip-enabled-with-a-note-exit-1",
+    ],
+)
+def test_security_reassuring_answer_from_a_failed_tool_is_unread(
+    tool, text, rc, marker, label, answer, tmp_path
+):
+    out = _security(tmp_path, **{tool: _say(text, rc=rc)})
+    assert f"{marker}: unknown" in out
+    assert f"  {text}" in out  # the raw text is kept, indented
+    check = _check(out, "core_system_protection")
+    assert check["result"] == "unknown"
+    assert check["reason"] == f"{label} could not be determined"
+    assert not any(answer in d for d in _details(out)), _details(out)
+
+
+SIP_STATUS = "System Integrity Protection status: "
+
+
+@pytest.mark.parametrize(
+    ("tool", "text", "rc", "severity", "finding"),
+    [
+        ("fdesetup", "FileVault is On.", 2, "INFO", "FileVault is on"),
+        # The alarming answer is kept whatever the tool exits with: a real
+        # "off" must never become "unknown". 1 is fdesetup's status for Off
+        # and spctl's for "disabled"; the others are not documented.
+        ("fdesetup", "FileVault is Off.", 0, "CRIT", "FileVault is off"),
+        ("fdesetup", "FileVault is Off.", 1, "CRIT", "FileVault is off"),
+        ("fdesetup", "FileVault is Off.", 2, "CRIT", "FileVault is off"),
+        ("spctl", "assessments disabled", 2, "WARN", "assessments are disabled"),
+        ("csrutil", SIP_STATUS + "disabled.", 1, "CRIT", "SIP) is disabled"),
+        ("csrutil", SIP_STATUS + "enabled (Apple Internal).", 0, "INFO", "is enabled"),
+        (
+            "csrutil",
+            SIP_STATUS + "unknown (Custom Configuration).",
+            1,
+            "WARN",
+            "SIP) has a custom configuration",
+        ),
+        (
+            "csrutil",
+            SIP_STATUS + "enabled (Custom Configuration).",
+            1,
+            "WARN",
+            "SIP) has a custom configuration",
+        ),
+    ],
+    ids=[
+        "filevault-on-busy",
+        "filevault-off-exit-0",
+        "filevault-off-exit-1",
+        "filevault-off-exit-2",
+        "gatekeeper-disabled-exit-2",
+        "sip-disabled-exit-1",
+        "sip-enabled-with-a-note",
+        "sip-custom-exit-1",
+        "sip-enabled-custom-exit-1",
+    ],
+)
+def test_security_alarming_or_documented_answer_is_kept(
+    tool, text, rc, severity, finding, tmp_path
+):
+    out = _security(tmp_path, **{tool: _say(text, rc=rc)})
+    assert _check(out, "core_system_protection")["result"] == "ok"
+    assert any(finding in d for d in _details(out, severity)), _details(out)
+    assert not any("could not be determined" in d for d in _details(out))
+
+
+ROUTE_V4 = "   route to: default\n    gateway: 192.0.2.1\n  interface: en0"
+ROUTE_V6 = "   route to: ::\n    gateway: fe80::1%en0\n  interface: en0"
+ROUTE_CHECKS = ("layered_connectivity", "dns_config_sources", "arp_table")
+
+
+def _route(v4: str, v6: str) -> str:
+    """A route stub with separate bodies for the IPv4 and IPv6 lookups."""
+    return (
+        '#!/bin/sh\nfor a in "$@"; do\n'
+        f'  if [ "$a" = "-inet6" ]; then\n{v6}\n  fi\ndone\n{v4}\n'
+    )
+
+
+def _print(text: str, rc: int = 0) -> str:
+    return f"cat <<'STUB_EOF'\n{text}\nSTUB_EOF\nexit {rc}"
+
+
+NOT_IN_TABLE = 'echo "route: writing to routing socket: not in table" >&2; exit 0'
+
+
+@pytest.mark.parametrize(
+    "route",
+    [_say(ROUTE_V4, rc=1), _say("route: unexpected reply from the kernel")],
+    ids=["fields-then-exit-1", "exit-0-without-route-fields"],
+)
+def test_network_route_that_did_not_answer_is_unknown_everywhere(route, tmp_path):
+    """The three route readers agree: no partial fields, no inferred "none"."""
+    out = _run("mac-network.sh", tmp_path, {**NETWORK_HEALTHY, "route": route})
+    assert "NET_INTERFACE: unknown" in out
+    assert "ARP_GATEWAY_IP: unknown" in out
+    assert "(interface unknown)" in out
+    assert "ARP_GATEWAY_MAC" not in out
+    for name in ROUTE_CHECKS:
+        assert _check(out, name)["result"] == "unknown", name
+
+
+def test_network_ipv6_only_default_route_is_found(tmp_path):
+    """No IPv4 default route is not "no default route" on an IPv6-only network."""
+    route = _route(v4=NOT_IN_TABLE, v6=_print(ROUTE_V6))
+    out = _run("mac-network.sh", tmp_path, {**NETWORK_HEALTHY, "route": route})
+    assert "NET_INTERFACE: en0" in out
+    assert "NET_ROUTE_FAMILY: inet6" in out
+    assert "(interface en0)" in out
+    # ARP is IPv4: there is no IPv4 gateway to look up, and that is an answer.
+    assert "ARP_GATEWAY_IP: none" in out
+    assert "No IPv4 default route; the default route is IPv6 via en0." in out
+    for name in ROUTE_CHECKS:
+        assert _check(out, name)["result"] == "ok", name
+    assert not any("no default-route interface" in d for d in _details(out))
+    # The missing IPv4 route stays visible without the prose report.
+    assert (
+        "no IPv4 default route — the default route is IPv6 only (via en0)"
+        in _details(out, "INFO")
+    )
+
+
+def test_network_empty_ipv4_answer_also_asks_for_the_ipv6_route(tmp_path):
+    """route exiting 0 with no output is "none" for IPv4, like "not in table"."""
+    route = _route(v4="exit 0", v6=_print(ROUTE_V6))
+    out = _run("mac-network.sh", tmp_path, {**NETWORK_HEALTHY, "route": route})
+    assert "NET_INTERFACE: en0" in out
+    assert "NET_ROUTE_FAMILY: inet6" in out
+
+
+def test_network_scoped_ipv6_route_is_not_the_default_route(tmp_path):
+    """Every utun has an interface-scoped IPv6 default, online or not."""
+    scoped = (
+        "   route to: ::\n    gateway: fe80::%utun0\n  interface: utun0\n"
+        "      flags: <UP,GATEWAY,DONE,PRCLONING,IFSCOPE,GLOBAL>"
+    )
+    route = _route(v4=NOT_IN_TABLE, v6=_print(scoped))
+    out = _run("mac-network.sh", tmp_path, {**NETWORK_HEALTHY, "route": route})
+    assert "NET_INTERFACE: none" in out
+    assert "NET_ROUTE_FAMILY" not in out
+    assert "(interface none)" in out
+    assert any("no default-route interface found" in d for d in _details(out, "WARN"))
+    for name in ROUTE_CHECKS:
+        assert _check(out, name)["result"] == "ok", name
+
+
+def test_network_unread_ipv6_route_is_not_no_default_route(tmp_path):
+    """IPv4 has none and the IPv6 lookup failed: whether one exists is unread."""
+    refused = 'echo "route: Operation not permitted" >&2; exit 1'
+    route = _route(v4=NOT_IN_TABLE, v6=refused)
+    out = _run("mac-network.sh", tmp_path, {**NETWORK_HEALTHY, "route": route})
+    assert "NET_INTERFACE: unknown" in out
+    assert "NET_INTERFACE: none" not in out
+    assert "(interface unknown)" in out
+    for name in ("layered_connectivity", "dns_config_sources"):
+        assert _check(out, name)["result"] == "unknown", name
+    # ARP is IPv4, and IPv4 answered: no gateway. The IPv6 failure says
+    # nothing about that.
+    assert "ARP_GATEWAY_IP: none" in out
+    assert _check(out, "arp_table")["result"] == "ok"
+
+
+def test_network_failing_ipv6_lookup_does_not_change_an_ipv4_route(tmp_path):
+    route = _route(v4=_print(ROUTE_V4), v6='echo "route: bad address" >&2; exit 1')
+    out = _run("mac-network.sh", tmp_path, {**NETWORK_HEALTHY, "route": route})
+    assert "NET_INTERFACE: en0" in out
+    assert "NET_ROUTE_FAMILY: inet\n" in out
+    assert "ARP_GATEWAY_IP: 192.0.2.1" in out
+    for name in ROUTE_CHECKS:
+        assert _check(out, name)["result"] == "ok", name
+    assert not any("no IPv4 default route" in d for d in _details(out))
+
+
+def test_network_ipv4_route_without_a_gateway_has_no_arp_gateway(tmp_path):
+    """An interface route (a tunnel) answers with an interface and no gateway."""
+    route = _say("   route to: default\n  interface: utun4")
+    out = _run("mac-network.sh", tmp_path, {**NETWORK_HEALTHY, "route": route})
+    assert "ARP_GATEWAY_IP: none" in out
+    assert "ARP_GATEWAY_MAC" not in out
+    assert "(interface utun4)" in out
+    assert _check(out, "arp_table")["result"] == "ok"
+    assert _check(out, "dns_config_sources")["result"] == "ok"
+
+
+@pytest.mark.parametrize(
+    ("v4", "v6", "expected"),
+    [
+        (_print(ROUTE_V4), "exit 1", "found inet found en0 192.0.2.1"),
+        (NOT_IN_TABLE, _print(ROUTE_V6), "found inet6 none en0 fe80::1%en0"),
+        (NOT_IN_TABLE, NOT_IN_TABLE, "none inet none - -"),
+        (NOT_IN_TABLE, "exit 1", "unknown inet6 none - -"),
+        (_print(ROUTE_V4, rc=1), _print(ROUTE_V6), "unknown inet unknown - -"),
+        (_print("route: no reply"), _print(ROUTE_V6), "unknown inet unknown - -"),
+        (
+            NOT_IN_TABLE,
+            _print(ROUTE_V6 + "\n      flags: <UP,GATEWAY,DONE,IFSCOPE,GLOBAL>"),
+            "none inet none - -",
+        ),
+    ],
+    ids=[
+        "ipv4",
+        "ipv6-only",
+        "no-route",
+        "ipv6-unread",
+        "ipv4-then-failed",
+        "ipv4-no-fields",
+        "ipv6-scoped",
+    ],
+)
+def test_default_route_lookup_states(v4, v6, expected, tmp_path):
+    """network_default_route under the strict mode the scripts themselves use."""
+    res = subprocess.run(
+        [
+            "/bin/bash",
+            "-c",
+            'set -euo pipefail; source "$1"; network_default_route; '
+            'echo "$ROUTE_STATE $ROUTE_FAMILY $ROUTE_V4_STATE '
+            '${ROUTE_INTERFACE:--} ${ROUTE_GATEWAY:--}"',
+            "_",
+            str(SCRIPTS_DIR / "lib-network.sh"),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        env=_env(tmp_path, {"route": _route(v4=v4, v6=v6)}),
+    )
+    assert res.returncode == 0, res.stderr
+    assert res.stdout.strip() == expected
+
+
+def _npm_outdated(tmp_path: Path, npm_body: str, python: bool) -> str:
+    """Run check_npm_outdated against a stub npm, with or without Python."""
+    npm = tmp_path / "npm"
+    npm.write_text(npm_body, encoding="utf-8")
+    npm.chmod(0o755)
+    no_python = "" if python else "python_usable() { return 1; }; "
+    script = tmp_path / "mac-probe.sh"
+    script.write_text(
+        f"""#!/bin/bash
+set -euo pipefail
+SCRIPT_DIR="{SCRIPTS_DIR}"
+source "$SCRIPT_DIR/lib-findings.sh"
+source "$SCRIPT_DIR/lib-common.sh"
+STDOUT_MODE=1
+emit_findings() {{ :; }}
+init_report mac-probe "macOS Probe Report"
+run "Npm outdated" bash -c \\
+  'source "$1/lib-common.sh"; {no_python}check_npm_outdated "$2" "$3" 10' \\
+  _ "$SCRIPT_DIR" "{npm}" "{tmp_path}"
+collect_jobs
+finish_report
+""",
+        encoding="utf-8",
+    )
+    res = subprocess.run(
+        ["/bin/bash", str(script)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+        env=_env(tmp_path, {}),
+    )
+    return res.stdout
+
+
+NPM_TWO = (
+    '{\n  "alpha": {"current": "1.0.0", "wanted": "1.0.1", "latest": "2.0.0"},\n'
+    '  "beta": {"current": "3.0.0", "wanted": "3.0.0", "latest": "3.1.0"}\n}'
+)
+
+
+@pytest.mark.parametrize("python", [True, False], ids=["python", "no-python"])
+@pytest.mark.parametrize(
+    "npm",
+    [
+        # npm exits 1 only when it lists outdated packages: an exit 1 with
+        # nothing listed is not "all up to date".
+        _say("{}", rc=1),
+        _say("", rc=1),
+        _say("npm warn using --force\nsomething went wrong", rc=1),
+        _say("npm warn using --force\nsomething went wrong", rc=0),
+        # 1 is the only non-zero status npm gives with a listing.
+        _say(NPM_TWO, rc=2),
+        # An object, but not one object per package.
+        _say('{"alpha": 1}', rc=0),
+    ],
+    ids=[
+        "empty-object-exit-1",
+        "blank-exit-1",
+        "text-exit-1",
+        "text-exit-0",
+        "listing-exit-2",
+        "not-a-listing",
+    ],
+)
+def test_npm_outdated_without_a_listing_is_not_zero(npm, python, tmp_path):
+    out = _npm_outdated(tmp_path, npm, python)
+    assert "NPM_OUTDATED_COUNT: unknown" in out
+    assert "NPM_OUTDATED_COUNT: 0" not in out
+    assert "All global npm packages are up to date." not in out
+    assert _check(out, "npm_outdated")["result"] == "unknown"
+
+
+@pytest.mark.parametrize("python", [True, False], ids=["python", "no-python"])
+@pytest.mark.parametrize(
+    "npm",
+    [
+        '#!/bin/sh\nprintf "npm error code E500" >&2\necho "{}"\nexit 1\n',
+        '#!/bin/sh\nprintf "npm error code E500" >&2\nexit 1\n',
+        '#!/bin/sh\nprintf \'{"error": {"code": "E500"}}\'\nexit 1\n',
+    ],
+    ids=["stderr-then-empty-object", "stderr-only", "error-object"],
+)
+def test_npm_outdated_marker_survives_output_without_a_final_newline(
+    npm, python, tmp_path
+):
+    """The marker must start its own line, or the check reads ok."""
+    out = _npm_outdated(tmp_path, npm, python)
+    assert "\nNPM_OUTDATED_COUNT: unknown\n" in out
+    assert _check(out, "npm_outdated")["result"] == "unknown"
+
+
+@pytest.mark.parametrize("python", [True, False], ids=["python", "no-python"])
+@pytest.mark.parametrize(
+    ("npm", "count"),
+    [
+        (_say(NPM_TWO, rc=1), 2),
+        (_say(NPM_TWO, rc=0), 2),
+        (_say("{}", rc=0), 0),
+        (SILENT, 0),
+        # npm leaves "current" out for a package that is not installed.
+        (_say('{"alpha": {"wanted": "1.0.1", "latest": "2.0.0"}}', rc=1), 1),
+        # A package that is itself called "latest" is one package.
+        (
+            _say(
+                '{\n  "latest": {\n    "current": "1.0.0",\n'
+                '    "wanted": "1.0.0",\n    "latest": "2.0.0"\n  }\n}',
+                rc=1,
+            ),
+            1,
+        ),
+        # The whole listing on one line.
+        (_say(NPM_TWO.replace("\n", ""), rc=1), 2),
+    ],
+    ids=[
+        "two-exit-1",
+        "two-exit-0",
+        "empty-object",
+        "no-output",
+        "not-installed",
+        "package-named-latest",
+        "one-line",
+    ],
+)
+def test_npm_outdated_answers_are_counted(npm, count, python, tmp_path):
+    out = _npm_outdated(tmp_path, npm, python)
+    assert f"NPM_OUTDATED_COUNT: {count}" in out
+    assert _check(out, "npm_outdated")["result"] == "ok"
