@@ -263,7 +263,9 @@ emit_findings() {
     p=$(grep -oE 'PROXY_ProxyAutoConfigURLString:[^ ]+' "$report_file" | head -1 | cut -d: -f2- || true)
     finding WARN network "PAC auto-proxy is enabled (${p:-see report}) — review who set it"
   fi
-  if ! grep -qE 'PROXY_(HTTP|HTTPS|SOCKS)Enable:1|PROXY_ProxyAutoConfigEnable:1' "$report_file"; then
+  if grep -q '^PROXY_STATE: unknown' "$report_file"; then
+    finding WARN network "system proxy configuration could not be read"
+  elif ! grep -qE 'PROXY_(HTTP|HTTPS|SOCKS)Enable:1|PROXY_ProxyAutoConfigEnable:1' "$report_file"; then
     finding INFO network "no system proxy configured"
   fi
 
@@ -352,7 +354,15 @@ run --timeout 15 "Layered connectivity: default interface, link and IP" \
     if (( route_rc == 0 )) && [[ "$iface" =~ ^[a-z][a-z0-9]*$ ]]; then
       ifconfig_raw=$(ifconfig "$iface" 2>&1) || ifconfig_rc=$?
     fi
-    network_normalize_interface "$route_rc" "$ifconfig_rc" "$route_raw" "$ifconfig_raw"
+    markers=$(network_normalize_interface "$route_rc" "$ifconfig_rc" "$route_raw" "$ifconfig_raw")
+    printf "%s\n" "$markers"
+    # "none" is an answer (no default route); its link and IP have nothing
+    # to describe, so only a named interface can leave them unread.
+    if grep -q "^NET_INTERFACE: unknown" <<< "$markers"; then
+      echo "CHECK_STATE: unknown default-route interface could not be determined"
+    elif ! grep -q "^NET_INTERFACE: none" <<< "$markers" && grep -qE "^NET_(LINK|IP): unknown" <<< "$markers"; then
+      echo "CHECK_STATE: unknown link and IP state of the default-route interface could not be determined"
+    fi
   ' _ "$SCRIPT_DIR"
 
 run --timeout 15 "DNS configuration (scutil --dns)" scutil --dns
@@ -377,7 +387,11 @@ run --timeout 15 "DNS answers: default resolver vs 1.1.1.1 vs macOS stack" \
 # shellcheck disable=SC2016
 run --timeout 15 "DNS config sources (manual / DHCP / effective)" \
   bash -c '
-    iface=$(route -n get default 2>/dev/null | awk "/interface:/ {print \$2; exit}")
+    # "not in table" is route saying there is no default route: an answer.
+    route_rc=0
+    route_raw=$(route -n get default 2>&1) || route_rc=$?
+    if grep -q "not in table" <<< "$route_raw"; then route_rc=0; fi
+    iface=$(printf "%s\n" "$route_raw" | awk "/interface:/ {print \$2; exit}")
     svc=""
     if [[ -n "$iface" ]]; then
       svc=$(networksetup -listnetworkserviceorder 2>/dev/null | awk -v dev="$iface" "
@@ -403,7 +417,10 @@ run --timeout 15 "DNS config sources (manual / DHCP / effective)" \
           else if (\$0 !~ /\\{/ && \$0 !~ /<array>/ && \$0 !~ /^[[:space:]]*[0-9]+[[:space:]]*:/) in_dns=0
         }
       " | sort -u | tr "\n" " " || true)
-    echo "DNSCFG_DHCP: ${dhcp:-unknown} (interface ${iface:-unknown})"
+    # No interface on a route lookup that answered is "none" (no default
+    # route; the lookups above then fell back to Wi-Fi / en0).
+    if (( route_rc == 0 )); then no_iface=none; else no_iface=unknown; fi
+    echo "DNSCFG_DHCP: ${dhcp:-unknown} (interface ${iface:-$no_iface})"
     eff=$(scutil --dns 2>/dev/null | awk "
       /^DNS configuration \(for scoped queries\)/ { exit }
       /^resolver #1$/ { in_r1=1; next }
@@ -411,6 +428,9 @@ run --timeout 15 "DNS config sources (manual / DHCP / effective)" \
       in_r1 && /nameserver\[[0-9]+\]/ { print \$3 }
     " | sort -u | tr "\n" " " || true)
     echo "DNSCFG_EFFECTIVE: ${eff:-none}"
+    if (( route_rc != 0 )); then
+      echo "CHECK_STATE: unknown default-route interface could not be determined"
+    fi
   '
 
 # shellcheck disable=SC2016
@@ -428,7 +448,19 @@ run --timeout 15 "/etc/hosts non-default entries" \
 
 # shellcheck disable=SC2016
 run --timeout 15 "Effective proxy configuration (scutil --proxy)" \
-  bash -c 'scutil --proxy 2>/dev/null | awk "/Enable|Proxy|URL/ {gsub(/ /, \"\"); print \"PROXY_\" \$0}"'
+  bash -c '
+    # scutil prints the proxy dictionary, or "No proxy configuration
+    # available" (exit 0) when it could not get one. Only a dictionary is an
+    # answer; without proxy keys in it, the answer is "no proxy".
+    rc=0
+    raw=$(scutil --proxy 2>/dev/null) || rc=$?
+    if (( rc != 0 )) || ! grep -q "<dictionary>" <<< "$raw"; then
+      echo "PROXY_STATE: unknown"
+      echo "CHECK_STATE: unknown proxy configuration could not be read"
+      exit 0
+    fi
+    printf "%s\n" "$raw" | awk "/Enable|Proxy|URL/ {gsub(/ /, \"\"); print \"PROXY_\" \$0}"
+  '
 
 # shellcheck disable=SC2016
 run --timeout 15 "Configuration profiles" \
@@ -442,8 +474,14 @@ run --timeout 15 "Configuration profiles" \
 # shellcheck disable=SC2016
 run --timeout 15 "ARP table: gateway identity and duplicate MACs" \
   bash -c '
-    gw=$(route -n get default 2>/dev/null | awk "/gateway:/ {print \$2; exit}")
-    echo "ARP_GATEWAY_IP: ${gw:-unknown}"
+    # "not in table" is route saying there is no default route: an answer.
+    route_rc=0
+    route_raw=$(route -n get default 2>&1) || route_rc=$?
+    if grep -q "not in table" <<< "$route_raw"; then route_rc=0; fi
+    gw=$(printf "%s\n" "$route_raw" | awk "/gateway:/ {print \$2; exit}")
+    # No gateway on a route lookup that answered is "none", not unread.
+    if (( route_rc == 0 )); then no_gw=none; else no_gw=unknown; fi
+    echo "ARP_GATEWAY_IP: ${gw:-$no_gw}"
     if [[ -n "$gw" ]]; then
       mac=$(arp -n "$gw" 2>/dev/null | grep -oE "([0-9a-f]{1,2}:){5}[0-9a-f]{1,2}" | head -1 || true)
       echo "ARP_GATEWAY_MAC: ${mac:-unknown}"
@@ -455,6 +493,9 @@ run --timeout 15 "ARP table: gateway identity and duplicate MACs" \
       echo "$dup" | sed "s/^ at /ARP_DUP_MAC: /"
     else
       echo "ARP_DUP_MAC: none"
+    fi
+    if (( route_rc != 0 )); then
+      echo "CHECK_STATE: unknown default gateway could not be determined"
     fi
   '
 
@@ -476,7 +517,11 @@ run --timeout 15 "Connectivity: ping 1.1.1.1 (4 packets)" \
     rc=0
     raw=$(ping -c 4 1.1.1.1 2>&1) || rc=$?
     printf "%s\n" "$raw"
-    printf "%s\n" "$raw" | network_normalize_ping "$rc" 1111
+    markers=$(printf "%s\n" "$raw" | network_normalize_ping "$rc" 1111)
+    printf "%s\n" "$markers"
+    if grep -q "^PING_1111_RESULT: unknown" <<< "$markers"; then
+      echo "CHECK_STATE: unknown ICMP result for 1.1.1.1 could not be determined"
+    fi
   ' _ "$SCRIPT_DIR"
 
 # shellcheck disable=SC2016
@@ -487,7 +532,11 @@ run --timeout 15 "Connectivity: ping 8.8.8.8 (4 packets)" \
     rc=0
     raw=$(ping -c 4 8.8.8.8 2>&1) || rc=$?
     printf "%s\n" "$raw"
-    printf "%s\n" "$raw" | network_normalize_ping "$rc" 8888
+    markers=$(printf "%s\n" "$raw" | network_normalize_ping "$rc" 8888)
+    printf "%s\n" "$markers"
+    if grep -q "^PING_8888_RESULT: unknown" <<< "$markers"; then
+      echo "CHECK_STATE: unknown ICMP result for 8.8.8.8 could not be determined"
+    fi
   ' _ "$SCRIPT_DIR"
 
 # A direct TCP result distinguishes ICMP filtering from a failed HTTPS request.

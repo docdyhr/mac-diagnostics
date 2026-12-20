@@ -55,12 +55,17 @@ emit_findings() {
     else
       finding INFO disk "boot data volume is ${disk_pct}% full"
     fi
+  elif grep -q '^BOOT_DISK_PCT: unknown' "$report_file"; then
+    finding --suggest "storage_breakdown" WARN disk "boot data volume usage could not be read"
   fi
 
   local snapshots
   snapshots=$(get_metric_int LOCAL_TM_SNAPSHOTS "$report_file")
   if [[ "$snapshots" =~ ^[0-9]+$ ]] && (( snapshots > 0 )); then
     finding INFO disk "${snapshots} local Time Machine snapshot(s) present (auto-managed)"
+  elif grep -q '^LOCAL_TM_SNAPSHOTS: unknown' "$report_file"; then
+    # Unreadable is not zero: say so instead of staying quiet.
+    finding --suggest "backup_audit" INFO disk "local Time Machine snapshots could not be read"
   fi
 
   if grep -q '^TM_DESTINATION: none' "$report_file"; then
@@ -90,7 +95,7 @@ init_report "mac-disk-health" "macOS Disk Health Diagnostic Report"
 BOOT_VOL=$(boot_data_volume)
 BOOT_PCT=$(boot_disk_pct)
 run "Disk free space (human-readable)" \
-  bash -c "df -h; echo; echo 'BOOT_DATA_VOLUME: $BOOT_VOL'; echo 'BOOT_DISK_PCT: $BOOT_PCT'"
+  bash -c "df -h; echo; echo 'BOOT_DATA_VOLUME: $BOOT_VOL'; echo 'BOOT_DISK_PCT: $BOOT_PCT'; if [ '$BOOT_PCT' = unknown ]; then echo 'CHECK_STATE: unknown boot data volume usage could not be read'; fi"
 
 run "Disk listing" diskutil list
 
@@ -126,12 +131,26 @@ run "Time Machine destinations" \
       echo "TM_DESTINATION: none"
     else
       echo "TM_DESTINATION: unknown"
+      echo "CHECK_STATE: unknown Time Machine destination could not be determined"
     fi
   '
 
 # shellcheck disable=SC2016
 run "Local Time Machine snapshots" \
-  bash -c 'out=$(tmutil listlocalsnapshots / 2>/dev/null || true); echo "${out:-No local snapshots}"; n=$(echo "$out" | grep -c "com.apple.TimeMachine" || true); echo "LOCAL_TM_SNAPSHOTS: $n"'
+  bash -c '
+    # A failed tmutil is not "no snapshots": the count stays unknown.
+    rc=0
+    out=$(tmutil listlocalsnapshots / 2>/dev/null) || rc=$?
+    if (( rc != 0 )); then
+      echo "Local snapshots could not be listed (tmutil exited $rc)"
+      echo "LOCAL_TM_SNAPSHOTS: unknown"
+      echo "CHECK_STATE: unknown local snapshot list could not be read"
+      exit 0
+    fi
+    echo "${out:-No local snapshots}"
+    n=$(echo "$out" | grep -c "com.apple.TimeMachine" || true)
+    echo "LOCAL_TM_SNAPSHOTS: $n"
+  '
 
 if [[ "$VERBOSE" -eq 1 ]]; then
   # shellcheck disable=SC2016

@@ -51,7 +51,11 @@ emit_findings() {
 
   local third_party user_agents sys_daemons
   third_party=$(get_metric_int THIRD_PARTY_LOADED "$report_file")
-  [[ "$third_party" =~ ^[0-9]+$ ]] && finding INFO startup "${third_party} non-Apple launch services currently loaded"
+  if [[ "$third_party" =~ ^[0-9]+$ ]]; then
+    finding INFO startup "${third_party} non-Apple launch services currently loaded"
+  elif grep -q '^THIRD_PARTY_LOADED: unknown' "$report_file"; then
+    finding WARN startup "loaded launch services could not be listed — launchctl list failed"
+  fi
 
   user_agents=$(get_metric_int USER_AGENTS_COUNT "$report_file")
   sys_daemons=$(get_metric_int SYS_DAEMONS_COUNT "$report_file")
@@ -92,7 +96,11 @@ init_report "mac-startup-items" "macOS Startup Items Diagnostic Report"
 # shellcheck disable=SC2016
 run "Startup inventory counts" \
   bash -c '
-    tp=$(launchctl list 2>/dev/null | awk "NR > 1 && \$3 !~ /(^|\\.)com\\.apple\\./" | wc -l | tr -d " ")
+    # A failed `launchctl list` is not "0 loaded": the count stays unknown.
+    tp=unknown
+    if ll=$(launchctl list 2>/dev/null); then
+      tp=$(printf "%s\n" "$ll" | awk "NR > 1 && \$3 !~ /(^|\\.)com\\.apple\\./" | wc -l | tr -d " ")
+    fi
     ua=$(find "$HOME/Library/LaunchAgents" -maxdepth 1 -type f -name "*.plist" 2>/dev/null | wc -l | tr -d " ")
     sa=$(find /Library/LaunchAgents -maxdepth 1 -type f -name "*.plist" 2>/dev/null | wc -l | tr -d " ")
     sd=$(find /Library/LaunchDaemons -maxdepth 1 -type f -name "*.plist" 2>/dev/null | wc -l | tr -d " ")
@@ -100,6 +108,9 @@ run "Startup inventory counts" \
     echo "USER_AGENTS_COUNT: ${ua:-0}"
     echo "SYS_AGENTS_COUNT: ${sa:-0}"
     echo "SYS_DAEMONS_COUNT: ${sd:-0}"
+    if [[ "$tp" == "unknown" ]]; then
+      echo "CHECK_STATE: unknown launchctl list could not be read"
+    fi
   '
 
 run "All running launchctl services" launchctl list

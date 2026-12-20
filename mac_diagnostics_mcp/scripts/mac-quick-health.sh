@@ -46,6 +46,8 @@ emit_findings() {
     else
       finding INFO disk "boot data volume is ${disk_pct}% full"
     fi
+  elif grep -q '^BOOT_DISK_PCT: unknown' "$report_file"; then
+    finding --suggest "investigate_disk(verbose=true)" WARN disk "boot data volume usage could not be read"
   fi
 
   emit_memory_findings "$report_file" "investigate_cpu_memory(since=\"1h\")"
@@ -108,7 +110,7 @@ run --timeout 15 "Swap usage" sysctl vm.swapusage
 BOOT_VOL=$(boot_data_volume)
 BOOT_PCT=$(boot_disk_pct)
 run --timeout 15 "Disk free space" \
-  bash -c "df -H '$BOOT_VOL'; echo 'BOOT_DISK_PCT: $BOOT_PCT'"
+  bash -c "df -H '$BOOT_VOL'; echo 'BOOT_DISK_PCT: $BOOT_PCT'; if [ '$BOOT_PCT' = unknown ]; then echo 'CHECK_STATE: unknown boot data volume usage could not be read'; fi"
 
 run --timeout 15 "Sleep blockers (pmset assertions)" pmset -g assertions
 
@@ -129,7 +131,7 @@ run --timeout 15 "Recent crash reports (count, last 24h files)" \
   '
 
 run --timeout 15 "Non-Apple launch services (count)" \
-  bash -c "count=\$( { $NON_APPLE_LAUNCHCTL_CMD; } | wc -l | tr -d ' '); echo \"\$count third-party launch services loaded (running or not)\""
+  bash -c "list=\$( $NON_APPLE_LAUNCHCTL_CMD ) || exit 1; count=\$(printf '%s\n' \"\$list\" | grep -c . || true); echo \"\$count third-party launch services loaded (running or not)\""
 
 run --timeout 15 "Thermal state" bash -c "$THERMAL_STATE_CMD"
 

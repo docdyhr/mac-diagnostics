@@ -114,7 +114,8 @@ CHECK markers keep their legacy status behavior.
 
 Expensive `log show` checks run only when a cheap trigger fires (active
 sleep blocker, crash or OOM reports inside the window, memory pressure,
-thermal pressure) or `--deep` is passed. Skips are listed as `SKIPPED: ...` lines — a clean machine's
+thermal pressure) or `--deep` is passed. In the sleep script an unreadable
+`pmset` trigger input also runs them: unread is not "no trigger". Skips are listed as `SKIPPED: ...` lines — a clean machine's
 crash report takes well under a second.
 
 ## Tools

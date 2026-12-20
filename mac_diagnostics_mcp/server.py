@@ -160,8 +160,9 @@ def investigate_sleep(
     Checks pmset assertions, power settings, wake reasons, and sleep-blocking processes.
 
     The expensive unified-log checks run only when a cheap trigger fires (active
-    sleep blocker, explicit until window, many recent wakes) or deep=True;
-    skipped checks are listed as SKIPPED lines in the report.
+    sleep blocker, explicit until window, many recent wakes), when a pmset
+    reading the trigger needs could not be read, or deep=True; skipped checks
+    are listed as SKIPPED lines in the report.
 
     Args:
         since: How far back to look — e.g. "12h", "24h", "2026-05-21 22:00"

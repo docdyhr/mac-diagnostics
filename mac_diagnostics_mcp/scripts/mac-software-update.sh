@@ -63,6 +63,9 @@ emit_findings() {
     fi
   fi
 
+  if grep -qE '^AUTO_(CHECK|DOWNLOAD|INSTALL_MACOS|INSTALL_CRITICAL): unknown' "$report_file"; then
+    finding WARN updates "automatic update settings could not be read"
+  fi
   if grep -q '^AUTO_CHECK: 0' "$report_file"; then
     finding WARN updates "automatic update checking is disabled"
   fi
@@ -130,6 +133,7 @@ run --timeout 60 "Pending updates (softwareupdate -l)" \
       # failed (offline, catalog error, timeout). Never report up to date.
       echo "$out" | head -5
       echo "PENDING_COUNT: unknown"
+      echo "CHECK_STATE: unknown pending update list could not be read"
     fi
   '
 
@@ -137,23 +141,40 @@ run --timeout 60 "Pending updates (softwareupdate -l)" \
 # shellcheck disable=SC2016
 run "Automatic update settings and history" \
   bash -c '
-    pref() { defaults read /Library/Preferences/com.apple.SoftwareUpdate "$1" 2>/dev/null || echo unknown; }
+    # A missing key is "not_set" (macOS applies its default) only when the
+    # preferences themselves read: a file that is not there has no keys, one
+    # that cannot be read leaves every setting unknown.
+    dom="$1"
+    if [[ ! -e "$dom.plist" ]] || defaults read "$dom" >/dev/null 2>&1; then
+      missing=not_set
+    else
+      missing=unknown
+    fi
+    pref() { defaults read "$dom" "$1" 2>/dev/null || echo "$missing"; }
     echo "AUTO_CHECK: $(pref AutomaticCheckEnabled)"
     echo "AUTO_DOWNLOAD: $(pref AutomaticDownload)"
     echo "AUTO_INSTALL_MACOS: $(pref AutomaticallyInstallMacOSUpdates)"
     echo "AUTO_INSTALL_CRITICAL: $(pref CriticalUpdateInstall)"
+    unread=""
+    if [[ "$missing" == "unknown" ]]; then
+      unread="automatic-update settings"
+    fi
     last=$(pref LastFullSuccessfulDate)
-    if [[ "$last" != "unknown" ]]; then
+    if [[ "$last" != "unknown" && "$last" != "not_set" ]]; then
       epoch=$(date -j -f "%Y-%m-%d %H:%M:%S %z" "$last" "+%s" 2>/dev/null || echo 0)
       if (( epoch > 0 )); then
         echo "LAST_CHECK_AGE_DAYS: $(( ($(date +%s) - epoch) / 86400 ))"
       else
         echo "LAST_CHECK_AGE_DAYS: unknown"
+        unread="${unread:+$unread, }a parseable last successful check date"
       fi
     else
-      echo "LAST_CHECK_AGE_DAYS: unknown"
+      echo "LAST_CHECK_AGE_DAYS: $last"
     fi
-  '
+    if [[ -n "$unread" ]]; then
+      echo "CHECK_STATE: unknown $unread could not be read"
+    fi
+  ' _ "${MAC_DIAG_SU_PREFS_DOMAIN:-/Library/Preferences/com.apple.SoftwareUpdate}"
 
 # XProtect definition freshness. macOS 15+ ships `xprotect version`, which
 # reports the real install date; directory mtimes do not track updates, so

@@ -45,7 +45,10 @@ done
 emit_findings() {
   local report_file="$1"
 
-  if grep -q '^WIFI_DEVICE: none' "$report_file"; then
+  if grep -q '^WIFI_DEVICE: unknown' "$report_file"; then
+    finding WARN wifi "Wi-Fi hardware could not be determined — networksetup returned no hardware port list"
+    return 0
+  elif grep -q '^WIFI_DEVICE: none' "$report_file"; then
     finding INFO wifi "no Wi-Fi hardware on this Mac"
     return 0
   elif grep -q '^WIFI_POWER: Off' "$report_file"; then
@@ -102,7 +105,15 @@ init_report "mac-wifi" "macOS Wi-Fi Quality Report"
 # shellcheck disable=SC2016
 run --timeout 45 "Wi-Fi link state and AirPort detail" \
   bash -c '
-    dev=$(networksetup -listallhardwareports 2>/dev/null | awk "/Hardware Port: Wi-Fi/{getline; print \$2; exit}")
+    # "No Wi-Fi port in the list" is an answer only when there is a list.
+    ports_rc=0
+    ports=$(networksetup -listallhardwareports 2>/dev/null) || ports_rc=$?
+    if (( ports_rc != 0 )) || [[ -z "${ports//[[:space:]]/}" ]]; then
+      echo "WIFI_DEVICE: unknown"
+      echo "CHECK_STATE: unknown hardware port list could not be read"
+      exit 0
+    fi
+    dev=$(printf "%s\n" "$ports" | awk "/Hardware Port: Wi-Fi/{getline; print \$2; exit}")
     echo "WIFI_DEVICE: ${dev:-none}"
     if [[ -z "$dev" ]]; then
       exit 0
