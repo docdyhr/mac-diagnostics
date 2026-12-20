@@ -9,6 +9,13 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request cancels its older, now superseded run. Pushes
+# to main are grouped by commit, so none cancels another: publish.yml needs a
+# successful CI run for the exact release commit.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   lint:
     name: Lint (ubuntu)
@@ -41,20 +48,27 @@ jobs:
       - name: pytest (linux parity with publish.yml)
         run: pytest
 
-  test:
-    name: Test (macOS, Python ${{ matrix.python-version }})
+  # macOS minutes cost ten Linux minutes and this repository is private, so a
+  # pull request runs one macOS job (the newest Python; Lint (ubuntu) already
+  # runs pytest on the 3.11 floor) and a push to main runs all three: the
+  # requires-python floor plus the newer interpreters users run.
+  #
+  # Three jobs rather than a matrix, because the "Protect main" ruleset
+  # requires each name. A job its `if` skips reports success under its own
+  # name; a skipped matrix job would report under the unexpanded name and
+  # leave the required checks pending. The 3.11 and 3.12 jobs reuse these
+  # steps through the YAML anchor.
+  test-py313:
+    name: Test (macOS, Python 3.13)
     runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        # requires-python floor plus the newer interpreters users run.
-        python-version: ["3.11", "3.12", "3.13"]
-    steps:
+    env:
+      PYTHON_VERSION: "3.13"
+    steps: &macos-test-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Install dev dependencies
         run: pip install ".[dev]"
@@ -63,7 +77,8 @@ jobs:
         run: pytest
 
       - name: shellcheck (macOS latest)
-        if: matrix.python-version == '3.12'
+        # Only in the job that runs on every event, so pull requests keep it.
+        if: env.PYTHON_VERSION == '3.13'
         run: |
           HOMEBREW_NO_AUTO_UPDATE=1 brew install shellcheck
           shellcheck --shell=bash mac_diagnostics_mcp/scripts/*.sh
@@ -116,3 +131,19 @@ jobs:
             fi
             rm -f "$out" "$err"
           done
+
+  test-py312:
+    name: Test (macOS, Python 3.12)
+    if: github.event_name == 'push'
+    runs-on: macos-latest
+    env:
+      PYTHON_VERSION: "3.12"
+    steps: *macos-test-steps
+
+  test-py311:
+    name: Test (macOS, Python 3.11)
+    if: github.event_name == 'push'
+    runs-on: macos-latest
+    env:
+      PYTHON_VERSION: "3.11"
+    steps: *macos-test-steps
