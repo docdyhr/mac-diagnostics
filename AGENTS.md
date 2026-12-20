@@ -23,8 +23,11 @@ source .venv/bin/activate
 | Run the MCP server | `mac-diagnostics-mcp` (console script) or `python -m mac_diagnostics_mcp.server` |
 
 CI (`.github/workflows/ci.yml`) runs lint + shellcheck on ubuntu, and pytest
-plus a live script smoke test on macOS. Pre-commit hooks are configured in
-`.pre-commit-config.yaml`.
+plus a live script smoke test on macOS: Python 3.13 only on a pull request,
+3.11–3.13 on a push to `main` (macOS minutes are the private repo's main
+Actions cost). The macOS jobs are separate named jobs, not a matrix, because
+the `Protect main` ruleset requires each name. Pre-commit hooks are
+configured in `.pre-commit-config.yaml`.
 
 ## Releasing
 
