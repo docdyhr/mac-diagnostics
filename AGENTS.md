@@ -117,6 +117,25 @@ that reads several values names every unreadable one in a single line
 (`test_no_backup_probe_reports_ok_over_an_unknown_value` walks stubbed
 failing runs and fails where a backup probe prints `X: unknown` under an `ok`
 check; give a new marker a stub that fails it).
+Outside `backup_audit`, `tests/test_unknown_checks.py` holds the same rule for
+the probes it names (not for every marker): it fails a probe's data tools with
+`PATH` stubs and pairs each failure with the tool's real "nothing there"
+answer. Capture a tool's exit status before
+parsing its output: piped straight into `awk`/`grep`/`wc`, or behind
+`|| true`, a failed tool reads as "none" or 0 (a failed `ioreg` was "no
+battery", a failed `launchctl list` "0 loaded"). An empty list is an answer
+only when the tool exited 0; where the tool always prints something
+(`networksetup -listallhardwareports`, `systemextensionsctl list`,
+`pmset -g assertions`, `pmset -g log`), no output is `unknown` too, and `scutil --proxy` must also show
+its `<dictionary>`. Non-empty output of the wrong shape is otherwise still
+read as an answer. Where the exit status is
+part of the answer (`spctl --status` exits 1 for "assessments disabled"),
+recognise the answer by its text, on the line `emit_findings` reads. A key missing from readable preferences is
+`not_set` / `not-set`, from unreadable ones `unknown`; tests point
+`MAC_DIAG_SU_PREFS_DOMAIN` and `MAC_DIAG_LOGINWINDOW_PREFS_DOMAIN` away from
+this Mac's own preferences. A pre-computed section (`append_job_section`) has
+no check unless its content file ends with a `check_result` line, as the two
+`pmset` sections of `mac-sleep-investigate.sh` do.
 `runner.extract_checks()` lifts these into `checks` and `coverage` in every
 structured result. `ok` means collection ran, not that the domain is healthy;
 findings still carry severity. A CHECK-aware run with no usable `ok`/`issue`
@@ -144,7 +163,9 @@ the report as `SKIPPED: <check> (<reason>; use --deep to force)` — skipping
 is never silent, and an INFO finding states how many checks were skipped.
 `skip_check` takes the reason as an optional second argument (default
 `no trigger`); pass the real one when a check is skipped for another cause
-(`no Time Machine destination configured`). The
+(`no Time Machine destination configured`). A trigger input that could not
+be read is not "no trigger": `mac-sleep-investigate.sh` runs its gated checks
+when either `pmset` capture is unread. The
 MCP tools expose this as `deep: bool = False`. When adding an expensive check
 to a script, gate it the same way; keep triggers cheap (sub-second) and
 compute them before launching jobs.

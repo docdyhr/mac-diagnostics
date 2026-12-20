@@ -274,7 +274,7 @@ THERMAL_STATE_CMD='pmset -g therm 2>&1; lvl=$(notifyutil -g com.apple.system.the
 # read comes first so its line survives an `xprotect` that hangs until the
 # run timeout; `--json` is tried before the "Version: N" text form.
 # shellcheck disable=SC2016,SC2034  # used by the sourcing scripts
-XPROTECT_VERSIONS_CMD='l=$(defaults read /Library/Apple/System/Library/CoreServices/XProtect.bundle/Contents/Info CFBundleShortVersionString 2>/dev/null || true); [[ "$l" =~ ^[0-9]+$ ]] || l=unknown; echo "XPROTECT_LEGACY_VERSION: $l"; a=$(xprotect version --json 2>/dev/null | grep -oE "\"xprotect_bundle_version\" *: *\"?[0-9]+" | grep -oE "[0-9]+$" | head -1 || true); [[ -n "$a" ]] || a=$(xprotect version 2>/dev/null | grep -oE "Version: [0-9]+" | grep -oE "[0-9]+$" | head -1 || true); [[ "$a" =~ ^[0-9]+$ ]] || a=unknown; echo "XPROTECT_ACTIVE_VERSION: $a"'
+XPROTECT_VERSIONS_CMD='l=$(defaults read /Library/Apple/System/Library/CoreServices/XProtect.bundle/Contents/Info CFBundleShortVersionString 2>/dev/null || true); [[ "$l" =~ ^[0-9]+$ ]] || l=unknown; echo "XPROTECT_LEGACY_VERSION: $l"; a=$(xprotect version --json 2>/dev/null | grep -oE "\"xprotect_bundle_version\" *: *\"?[0-9]+" | grep -oE "[0-9]+$" | head -1 || true); [[ -n "$a" ]] || a=$(xprotect version 2>/dev/null | grep -oE "Version: [0-9]+" | grep -oE "[0-9]+$" | head -1 || true); [[ "$a" =~ ^[0-9]+$ ]] || a=unknown; echo "XPROTECT_ACTIVE_VERSION: $a"; if [[ "$l" == unknown && "$a" == unknown ]]; then echo "CHECK_STATE: unknown XProtect definition versions could not be read"; fi'
 
 # Processes that commonly keep a Mac awake. Prints pid/cpu/mem and the
 # executable name only (`comm`), never the full argv: command lines often
@@ -283,9 +283,11 @@ XPROTECT_VERSIONS_CMD='l=$(defaults read /Library/Apple/System/Library/CoreServi
 KEEP_AWAKE_PS_CMD='ps -axo pid=,%cpu=,%mem=,comm= 2>/dev/null | grep -Ei "docker|ollama|lm studio|lms|chrome|brave|firefox|zed|code|backup|rsync|tailscale|parallels|vmware|utm|zoom|teams|spotify|vlc|plex|node|python|mcp" | grep -v grep || echo "None found"'
 
 # Loaded launchd services whose label is not com.apple.* (running or not;
-# a "-" PID means loaded but idle).
+# a "-" PID means loaded but idle). The list is captured first so that a
+# failed `launchctl list` exits non-zero: piped straight into awk it read as
+# "no third-party services". Run it as `bash -c`, or inside `$( ... )`.
 # shellcheck disable=SC2016,SC2034  # used by the sourcing scripts
-NON_APPLE_LAUNCHCTL_CMD='launchctl list 2>/dev/null | awk "NR > 1 && \$3 !~ /(^|\\.)com\\.apple\\./" | sort -k3'
+NON_APPLE_LAUNCHCTL_CMD='ll=$(launchctl list 2>/dev/null) || exit 1; printf "%s\n" "$ll" | awk "NR > 1 && \$3 !~ /(^|\\.)com\\.apple\\./" | sort -k3'
 
 # Percentage used of the boot data volume: digits, or "unknown".
 boot_disk_pct() {
@@ -546,8 +548,19 @@ python_usable() {
 
 # Run `npm outdated -g --json` with separate stdout/stderr so registry/offline
 # errors emit `NPM_OUTDATED_COUNT: unknown` instead of counting `npm error`
-# lines as outdated packages.
+# lines as outdated packages. An unknown count also declares the enclosing
+# check unknown (CHECK_STATE, read by `run`; plain report text elsewhere).
+# Usage: check_npm_outdated <npm binary> <prefix> [timeout seconds]
 check_npm_outdated() {
+  local result
+  result=$(_check_npm_outdated "$@")
+  printf '%s\n' "$result"
+  if grep -q '^NPM_OUTDATED_COUNT: unknown' <<< "$result"; then
+    echo "CHECK_STATE: unknown npm outdated count could not be read"
+  fi
+}
+
+_check_npm_outdated() {
   local npm_bin="$1" prefix="$2" secs="${3:-30}"
   local out_file err_file rc=0
   out_file=$(mktemp "${TMPDIR:-/tmp}/mac-diag-npm-out.XXXXXX")

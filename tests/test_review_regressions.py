@@ -1396,6 +1396,8 @@ def test_xprotect_versions_cmd_without_the_xprotect_command(tmp_path):
     assert out == {
         "XPROTECT_ACTIVE_VERSION": "unknown",
         "XPROTECT_LEGACY_VERSION": "unknown",
+        # Neither copy read: the check says so instead of staying ok.
+        "CHECK_STATE": "unknown XProtect definition versions could not be read",
     }
 
 

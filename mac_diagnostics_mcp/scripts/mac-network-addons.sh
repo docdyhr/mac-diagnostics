@@ -72,14 +72,19 @@ emit_findings() {
       finding WARN addons "Little Snitch is installed but no Little Snitch processes are running"
     fi
 
+    # "unknown": the extension list was not read, which is neither state.
     if grep -q '^LS_EXT_NETWORK: activated' "$report_file"; then
       finding INFO network "Little Snitch network extension is active — outbound filtering in place"
+    elif grep -q '^LS_EXT_NETWORK: unknown' "$report_file"; then
+      finding WARN network "Little Snitch network extension state could not be determined — systemextensionsctl failed"
     elif grep -q '^LS_EXT_NETWORK:' "$report_file"; then
       finding WARN network "Little Snitch network extension is NOT active — the outbound firewall is not filtering"
     fi
 
     if grep -q '^LS_EXT_ENDPOINTSEC: activated' "$report_file"; then
       finding INFO security "Little Snitch Endpoint Security extension active — /dev/bpf packet injection is controlled"
+    elif grep -q '^LS_EXT_ENDPOINTSEC: unknown' "$report_file"; then
+      :
     else
       finding INFO security "Little Snitch Endpoint Security extension not active — optional hardening: Little Snitch > Settings > Advanced > Install System Extension"
     fi
@@ -198,21 +203,12 @@ run "Little Snitch status" \
     n=$(ps -axo comm= 2>/dev/null | grep -ciE "little ?snitch" || true)
     echo "LS_PROCESSES: $n"
 
-    sysext=$(systemextensionsctl list 2>/dev/null || true)
-    if echo "$sysext" | grep -q "at.obdev.littlesnitch.networkextension.*activated enabled"; then
-      echo "LS_EXT_NETWORK: activated"
-    elif echo "$sysext" | grep -q "at.obdev.littlesnitch.networkextension"; then
-      echo "LS_EXT_NETWORK: installed-not-activated"
-    else
-      echo "LS_EXT_NETWORK: absent"
-    fi
-    if echo "$sysext" | grep -q "at.obdev.littlesnitch.endpointsecurity.*activated enabled"; then
-      echo "LS_EXT_ENDPOINTSEC: activated"
-    elif echo "$sysext" | grep -q "at.obdev.littlesnitch.endpointsecurity"; then
-      echo "LS_EXT_ENDPOINTSEC: installed-not-activated"
-    else
-      echo "LS_EXT_ENDPOINTSEC: absent"
-    fi
+    # shellcheck source=mac_diagnostics_mcp/scripts/lib-network.sh
+    source "$1/lib-network.sh"
+    sysext_rc=0
+    sysext=$(systemextensionsctl list 2>/dev/null) || sysext_rc=$?
+    ext_markers=$(printf "%s\n" "$sysext" | network_normalize_ls_extensions "$sysext_rc")
+    printf "%s\n" "$ext_markers"
 
     out=$("$LSCLI" list-preferences 2>&1 || true)
     if echo "$out" | grep -qi "must be run as root"; then
@@ -221,7 +217,10 @@ run "Little Snitch status" \
       echo "LS_CLI: ok"
       echo "$out" | head -30
     fi
-  '
+    if grep -q "^LS_EXT_NETWORK: unknown" <<< "$ext_markers"; then
+      echo "CHECK_STATE: unknown system extension list could not be read"
+    fi
+  ' _ "$SCRIPT_DIR"
 
 # shellcheck disable=SC2016
 run "Endpoint Security monitors (Mac Monitor / eslogger)" \

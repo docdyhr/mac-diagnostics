@@ -51,18 +51,28 @@ emit_findings() {
     finding CRIT security "FileVault is off — the boot volume is not encrypted"
   elif grep -q '^FILEVAULT: FileVault is On' "$report_file"; then
     finding INFO security "FileVault is on"
+  elif grep -q '^FILEVAULT: unknown' "$report_file"; then
+    finding WARN security "FileVault status could not be determined"
   fi
 
   if grep -qi '^SIP: .*disabled' "$report_file"; then
     finding CRIT security "System Integrity Protection (SIP) is disabled"
+  elif grep -q '^SIP: .*Custom Configuration' "$report_file"; then
+    # "enabled (Custom Configuration)" and "unknown (Custom Configuration)":
+    # either way some protections are off, so this is tested before "enabled".
+    finding WARN security "System Integrity Protection (SIP) has a custom configuration — some protections are off"
   elif grep -qi '^SIP: .*enabled' "$report_file"; then
     finding INFO security "System Integrity Protection (SIP) is enabled"
+  elif grep -q '^SIP: unknown' "$report_file"; then
+    finding WARN security "System Integrity Protection (SIP) status could not be determined"
   fi
 
   if grep -q '^GATEKEEPER: assessments disabled' "$report_file"; then
     finding WARN security "Gatekeeper assessments are disabled — unsigned apps run without prompting"
   elif grep -q '^GATEKEEPER: assessments enabled' "$report_file"; then
     finding INFO security "Gatekeeper assessments are enabled"
+  elif grep -q '^GATEKEEPER: unknown' "$report_file"; then
+    finding WARN security "Gatekeeper status could not be determined"
   fi
 
   emit_xprotect_findings "$report_file" "check_software_updates"
@@ -102,7 +112,10 @@ emit_findings() {
 
   local autologin
   autologin=$(grep -oE '^AUTOLOGIN: .+' "$report_file" | head -1 | cut -d' ' -f2- || true)
-  if [[ -n "$autologin" && "$autologin" != "not-set" ]]; then
+  if grep -qE '^(AUTOLOGIN|GUEST): unknown' "$report_file"; then
+    finding WARN security "automatic-login and guest-account settings could not be read"
+  fi
+  if [[ -n "$autologin" && "$autologin" != "not-set" && "$autologin" != "unknown" ]]; then
     finding WARN security "automatic login is enabled for user '$autologin' — anyone can boot straight in"
   fi
 
@@ -120,6 +133,8 @@ emit_findings() {
     finding INFO security "password is required only ${lock_delay}s after sleep or the screensaver starts"
   elif [[ -z "$lock_delay" || "$lock_delay" == "unknown" ]] && grep -q '^SCREENSAVER_ASKPASSWORD: 0' "$report_file"; then
     finding WARN security "no password is required after sleep or the screensaver"
+  elif [[ "$lock_delay" == "unknown" ]] && ! grep -q '^SCREENSAVER_ASKPASSWORD: 1' "$report_file"; then
+    finding WARN security "screen-lock requirement could not be determined"
   fi
 
   local admins nadmins
@@ -127,6 +142,8 @@ emit_findings() {
   if [[ -n "$admins" && "$admins" != "unknown" ]]; then
     nadmins=$(echo "$admins" | wc -w | tr -d ' ')
     finding INFO security "${nadmins} admin user(s): ${admins}"
+  elif [[ "$admins" == "unknown" ]]; then
+    finding WARN security "admin group membership could not be read"
   fi
 
   # Persistence spot-check results from lib-assess.sh.
@@ -158,9 +175,29 @@ init_report "mac-security" "macOS Security Audit Report"
 # shellcheck disable=SC2016
 run "Core system protection (FileVault / SIP / Gatekeeper)" \
   bash -c '
-    echo "FILEVAULT: $(fdesetup status 2>/dev/null || echo unknown)"
-    echo "SIP: $(csrutil status 2>/dev/null || echo unknown)"
-    echo "GATEKEEPER: $(spctl --status 2>/dev/null || echo unknown)"
+    # An answer is recognised by its text, not the exit status: spctl exits 1
+    # when it answers "assessments disabled". The answer is the first line,
+    # which is the line emit_findings reads. Anything else is "unknown"; the
+    # raw text follows indented, so it is never read as a marker.
+    unread=""
+    report() {
+      local key="$1" label="$2" pattern="$3" raw="$4" first
+      first=$(printf "%s\n" "$raw" | sed -n 1p)
+      if grep -qE "$pattern" <<< "$first"; then
+        echo "$key: $raw"
+      else
+        echo "$key: unknown"
+        if [[ -n "$raw" ]]; then printf "%s\n" "$raw" | sed "s/^/  /"; fi
+        unread="${unread:+$unread, }$label"
+      fi
+    }
+    report FILEVAULT FileVault "^FileVault is (On|Off)" "$(fdesetup status 2>/dev/null || true)"
+    # "unknown (Custom Configuration)" is csrutil answering: SIP is partly off.
+    report SIP SIP "status: (enabled|disabled|unknown \(Custom Configuration\))" "$(csrutil status 2>/dev/null || true)"
+    report GATEKEEPER Gatekeeper "^assessments (enabled|disabled)" "$(spctl --status 2>/dev/null || true)"
+    if [[ -n "$unread" ]]; then
+      echo "CHECK_STATE: unknown $unread could not be determined"
+    fi
   '
 
 # Active and legacy XProtect copies: see XPROTECT_VERSIONS_CMD in lib-common.sh.
@@ -206,11 +243,22 @@ run "Sharing services: listening TCP ports" \
 # shellcheck disable=SC2016
 run "Account hygiene" \
   bash -c '
-    u=$(defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser 2>/dev/null || echo not-set)
+    # A missing key is "not-set" only when the preferences themselves read:
+    # a file that is not there has no keys, one that cannot be read is unknown.
+    dom="$1"
+    unread=""
+    if [[ ! -e "$dom.plist" ]] || defaults read "$dom" >/dev/null 2>&1; then
+      missing=not-set
+    else
+      missing=unknown
+      unread="login window settings"
+    fi
+    u=$(defaults read "$dom" autoLoginUser 2>/dev/null || echo "$missing")
     echo "AUTOLOGIN: $u"
-    g=$(defaults read /Library/Preferences/com.apple.loginwindow GuestEnabled 2>/dev/null || echo not-set)
+    g=$(defaults read "$dom" GuestEnabled 2>/dev/null || echo "$missing")
     echo "GUEST: $g"
-    s=$(defaults -currentHost read com.apple.screensaver askForPassword 2>/dev/null || echo unknown)
+    # Often absent on current macOS, where sysadminctl below is authoritative.
+    s=$(defaults -currentHost read com.apple.screensaver askForPassword 2>/dev/null || echo not-set)
     echo "SCREENSAVER_ASKPASSWORD: $s"
     sl=$(sysadminctl -screenLock status 2>&1 || true)
     echo "SCREENLOCK: ${sl##*] }"
@@ -221,9 +269,21 @@ run "Account hygiene" \
       *) d=unknown ;;
     esac
     echo "SCREENLOCK_DELAY: $d"
-    admins=$(dscl . -read /Groups/admin GroupMembership 2>/dev/null | sed "s/^GroupMembership: //" || echo unknown)
+    if [[ "$d" == "unknown" && "$s" != "0" && "$s" != "1" ]]; then
+      unread="${unread:+$unread, }screen-lock setting"
+    fi
+    admins_rc=0
+    admins_raw=$(dscl . -read /Groups/admin GroupMembership 2>/dev/null) || admins_rc=$?
+    admins=$(printf "%s\n" "$admins_raw" | sed -n "s/^GroupMembership: //p" | head -1)
+    if (( admins_rc != 0 )) || [[ -z "$admins" ]]; then
+      admins=unknown
+      unread="${unread:+$unread, }admin group"
+    fi
     echo "ADMINS: $admins"
-  '
+    if [[ -n "$unread" ]]; then
+      echo "CHECK_STATE: unknown $unread could not be read"
+    fi
+  ' _ "${MAC_DIAG_LOGINWINDOW_PREFS_DOMAIN:-/Library/Preferences/com.apple.loginwindow}"
 
 run --timeout 60 "Persistence items: code-signing spot-check" \
   bash "$SCRIPT_DIR/lib-assess.sh"

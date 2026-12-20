@@ -83,6 +83,15 @@ network_normalize_interface() {
   local route_rc="$1" ifconfig_rc="$2" route_raw="$3" ifconfig_raw="$4"
   local iface
 
+  # route reports a missing default route on stderr ("route: writing to
+  # routing socket: not in table"); callers pass 2>&1. That is an answer,
+  # whatever the exit status.
+  if grep -q "not in table" <<< "$route_raw"; then
+    echo "NET_INTERFACE: none"
+    echo "NET_LINK: unknown"
+    echo "NET_IP: unknown"
+    return 0
+  fi
   if (( route_rc != 0 )); then
     echo "NET_INTERFACE: unknown"
     echo "NET_LINK: unknown"
@@ -127,4 +136,29 @@ network_normalize_interface() {
   else
     echo "NET_IP: no"
   fi
+}
+
+# Little Snitch extension state from `systemextensionsctl list` (stdin).
+# A list that failed or came back empty says nothing about the extensions:
+# both markers are "unknown", never "absent" (which reads as "not filtering").
+# Usage: systemextensionsctl list | network_normalize_ls_extensions <exit status>
+network_normalize_ls_extensions() {
+  local rc="$1" raw kind key state
+  raw=$(cat)
+  for kind in networkextension endpointsecurity; do
+    case "$kind" in
+      networkextension) key=LS_EXT_NETWORK ;;
+      *) key=LS_EXT_ENDPOINTSEC ;;
+    esac
+    if (( rc != 0 )) || [[ -z "${raw//[[:space:]]/}" ]]; then
+      state=unknown
+    elif grep -q "at.obdev.littlesnitch.${kind}.*activated enabled" <<< "$raw"; then
+      state=activated
+    elif grep -q "at.obdev.littlesnitch.${kind}" <<< "$raw"; then
+      state=installed-not-activated
+    else
+      state=absent
+    fi
+    echo "${key}: ${state}"
+  done
 }

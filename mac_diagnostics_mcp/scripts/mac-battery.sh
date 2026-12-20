@@ -39,6 +39,10 @@ emit_findings() {
     finding INFO battery "no battery detected — desktop Mac"
     return 0
   fi
+  if grep -q '^BATTERY_PRESENT: unknown' "$report_file"; then
+    finding WARN battery "battery presence could not be determined — ioreg returned an error"
+    return 0
+  fi
 
   local health_pct
   health_pct=$(get_metric_int MAX_CAPACITY_PCT "$report_file")
@@ -110,7 +114,15 @@ run "Current battery status" pmset -g batt
 # shellcheck disable=SC2016
 run --timeout 35 "Battery details and health (ioreg + system_profiler)" \
   bash -c '
-    io=$(ioreg -rn AppleSmartBattery 2>/dev/null || true)
+    # ioreg exits 0 with no output when no battery matches (a desktop Mac);
+    # a failed ioreg is not that answer.
+    io_rc=0
+    io=$(ioreg -rn AppleSmartBattery 2>/dev/null) || io_rc=$?
+    if (( io_rc != 0 )); then
+      echo "BATTERY_PRESENT: unknown"
+      echo "CHECK_STATE: unknown battery presence could not be read (ioreg exited $io_rc)"
+      exit 0
+    fi
     if [[ -z "$io" ]]; then
       echo "BATTERY_PRESENT: no"
       exit 0
