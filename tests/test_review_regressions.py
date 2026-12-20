@@ -881,9 +881,65 @@ def test_relative_since_with_until_anchors_start():
     assert res.stdout.strip() == "--start"
 
 
+PATH_TIMEOUT = '#!/bin/sh\necho PATH_TIMEOUT_USED\nshift\nexec "$@"\n'
+
+
+def _path_timeout_env(tmp_path, **extra):
+    """A PATH whose first `timeout` announces itself, as a Homebrew one would be."""
+    fake = tmp_path / "timeout"
+    fake.write_text(PATH_TIMEOUT, encoding="utf-8")
+    fake.chmod(0o755)
+    return {"PATH": f"{tmp_path}:/usr/bin:/bin", "HOME": str(tmp_path), **extra}
+
+
+def test_system_timeout_is_used_before_one_on_path(tmp_path):
+    """Seen on macOS 27.3: a command launched by an ad-hoc-signed program, such
+    as Homebrew's GNU timeout, got no ARP entries and no TCP socket rows."""
+    if not os.access("/usr/bin/timeout", os.X_OK):
+        pytest.skip("no /usr/bin/timeout here (macOS before 15)")
+    res = _bash_lib(
+        'run_with_timeout 5 /bin/echo ran; echo "rc=$?"',
+        env=_path_timeout_env(tmp_path),
+    )
+    assert res.stdout.split() == ["ran", "rc=0"], res.stdout + res.stderr
+
+
+@pytest.mark.parametrize("system", ["absent", "", "."], ids=["absent", "empty", "dir"])
+def test_timeout_on_path_is_used_where_there_is_no_system_one(system, tmp_path):
+    """Set empty, the system timeout is off: the perl-fallback tests rely on it."""
+    setting = str(tmp_path / system) if system else ""
+    env = _path_timeout_env(tmp_path, MAC_DIAG_SYSTEM_TIMEOUT=setting)
+    res = _bash_lib('run_with_timeout 5 /bin/echo ran; echo "rc=$?"', env=env)
+    assert res.stdout.split() == ["PATH_TIMEOUT_USED", "ran", "rc=0"], res.stdout
+
+
+def test_system_timeout_setting_names_another_file_to_use(tmp_path):
+    moved = tmp_path / "moved-timeout"
+    moved.write_text(PATH_TIMEOUT.replace("PATH_TIMEOUT", "MOVED_TIMEOUT"), "utf-8")
+    moved.chmod(0o755)
+    env = _path_timeout_env(tmp_path, MAC_DIAG_SYSTEM_TIMEOUT=str(moved))
+    res = _bash_lib('run_with_timeout 5 /bin/echo ran; echo "rc=$?"', env=env)
+    assert res.stdout.split() == ["MOVED_TIMEOUT_USED", "ran", "rc=0"], res.stdout
+
+
+def test_system_timeout_reports_124_and_passes_an_exit_status(tmp_path):
+    if not os.access("/usr/bin/timeout", os.X_OK):
+        pytest.skip("no /usr/bin/timeout here (macOS before 15)")
+    env = _path_timeout_env(tmp_path)
+    start = time.monotonic()
+    res = _bash_lib(
+        'run_with_timeout 1 /bin/sh -c "/bin/sleep 20 & wait"; echo "rc=$?"\n'
+        'run_with_timeout 5 /bin/sh -c "exit 3"; echo "rc=$?"',
+        env=env,
+    )
+    assert time.monotonic() - start < 8
+    assert res.stdout.split() == ["rc=124", "rc=3"], res.stdout + res.stderr
+
+
 def test_perl_timeout_fallback_kills_grandchildren_and_reports_124(tmp_path):
-    # PATH without /usr/bin hides timeout(1)/gtimeout, forcing the perl path.
-    env = {"PATH": str(tmp_path), "HOME": str(tmp_path)}
+    # No system timeout, and a PATH without /usr/bin hides timeout(1) and
+    # gtimeout: that forces the perl path.
+    env = {"PATH": str(tmp_path), "HOME": str(tmp_path), "MAC_DIAG_SYSTEM_TIMEOUT": ""}
     start = time.monotonic()
     res = _bash_lib(
         'run_with_timeout 1 /bin/sh -c "/bin/sleep 20 & wait"; echo "rc=$?"', env=env
@@ -893,7 +949,7 @@ def test_perl_timeout_fallback_kills_grandchildren_and_reports_124(tmp_path):
 
 
 def test_perl_timeout_fallback_returns_128_plus_signal(tmp_path):
-    env = {"PATH": str(tmp_path), "HOME": str(tmp_path)}
+    env = {"PATH": str(tmp_path), "HOME": str(tmp_path), "MAC_DIAG_SYSTEM_TIMEOUT": ""}
     res = _bash_lib(
         'run_with_timeout 5 /bin/sh -c "kill -TERM \\$\\$"; echo "rc=$?"', env=env
     )

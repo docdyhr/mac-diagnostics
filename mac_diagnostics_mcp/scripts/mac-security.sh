@@ -103,6 +103,9 @@ emit_findings() {
   if grep -q '^OPEN_TCP_PORT: 548$' "$report_file"; then
     finding WARN network "File Sharing (AFP) is on — port 548 is listening on non-loopback interfaces"
   fi
+  if grep -q '^OPEN_TCP_PORTS: unknown$' "$report_file"; then
+    finding WARN network "listening TCP ports could not be read system-wide — sharing services (Remote Login, Screen Sharing, Remote Management, File Sharing) were not assessed"
+  fi
 
   local wildcard_n
   wildcard_n=$(grep -c '^USER_WILDCARD_LISTEN: ' "$report_file" || true)
@@ -161,6 +164,12 @@ Suggested interpretation
    baseline protections are down.
 2. Listening ports: a WARN for port 22/445/548/3283/5900 means that sharing
    service is reachable beyond localhost — confirm you need it on.
+   "Could not be read system-wide" says nothing about those services: seen on
+   macOS 27.3 when an ancestor process of this script is an ad-hoc-signed
+   program (a Homebrew bash first on PATH, or a terminal or agent started by
+   one). From a shell with no such ancestor, try:
+   PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/bash <this script>
+   or check System Settings -> General -> Sharing.
 3. Unsigned, non-Homebrew ad-hoc, or temp-path persistence items are the
    classic macOS persistence shape; investigate_startup_items gives the full
    launch services picture.
@@ -252,7 +261,14 @@ run "Application firewall" \
 # shellcheck disable=SC2016
 run "Sharing services: listening TCP ports" \
   bash -c '
-    netstat -an -p tcp 2>/dev/null \
+    # Seen on macOS 27.3: netstat gets no TCP row at all, with exit 0, when
+    # one of its ancestor processes is an ad-hoc-signed program (the uv Python
+    # running the MCP server). A Mac in use is assumed to have TCP sockets
+    # open, so no row is taken as unread, not as "no sharing service". A port
+    # netstat did list is reported whatever its exit status.
+    ns_rc=0
+    ns=$(netstat -an -p tcp 2>/dev/null) || ns_rc=$?
+    printf "%s\n" "$ns" \
       | awk "/LISTEN/ && \$4 !~ /^(127\\.|::1\\.|fe80:)/ {n=split(\$4,a,\".\"); if (a[n] ~ /^[0-9]+$/) print a[n]}" \
       | sort -un \
       | sed "s/^/OPEN_TCP_PORT: /" || true
@@ -271,6 +287,17 @@ run "Sharing services: listening TCP ports" \
               ;;
           esac
         done || true
+    tcp_rows=$(printf "%s\n" "$ns" | grep -cE "^tcp" || true)
+    why=""
+    if [[ $ns_rc -ne 0 ]]; then
+      why="netstat exited $ns_rc"
+    elif [[ "${tcp_rows:-0}" -eq 0 ]]; then
+      why="netstat listed no TCP sockets"
+    fi
+    if [[ -n "$why" ]]; then
+      echo "OPEN_TCP_PORTS: unknown"
+      echo "CHECK_STATE: unknown system-wide listening TCP ports could not be read ($why)"
+    fi
   '
 
 # shellcheck disable=SC2016

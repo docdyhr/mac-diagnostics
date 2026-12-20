@@ -82,13 +82,21 @@ section() {
   echo "============================================================"
 }
 
-# Portable timeout wrapper: uses `timeout` (macOS 15+ / GNU coreutils), falls
-# back to `gtimeout`, then to `/usr/bin/perl` alarm (present on all macOS
-# versions without Homebrew coreutils).
+# Portable timeout wrapper: the system `timeout` (macOS 15+), else a `timeout`
+# or `gtimeout` on PATH (GNU coreutils), else a `/usr/bin/perl` alarm (present
+# on all macOS versions).
+#
+# The system one comes first, whatever PATH says. Seen on macOS 27.3: a
+# command gets no ARP entries and no TCP socket rows when one of its ancestor
+# processes is an ad-hoc-signed program, and Homebrew's GNU `timeout` is one.
+# `arp -an` and `netstat` still exit 0 there. MAC_DIAG_SYSTEM_TIMEOUT names
+# another file to use or, set empty, turns the system one off; tests use both.
 run_with_timeout() {
-  local secs="$1"
+  local secs="$1" system_timeout="${MAC_DIAG_SYSTEM_TIMEOUT-/usr/bin/timeout}"
   shift
-  if command -v timeout >/dev/null 2>&1; then
+  if [[ -n "$system_timeout" && -f "$system_timeout" && -x "$system_timeout" ]]; then
+    "$system_timeout" "$secs" "$@"
+  elif command -v timeout >/dev/null 2>&1; then
     timeout "$secs" "$@"
   elif command -v gtimeout >/dev/null 2>&1; then
     gtimeout "$secs" "$@"

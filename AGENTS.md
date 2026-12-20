@@ -146,7 +146,26 @@ default), with one state (`found` / `none` / `unknown`) for all of them and
 `bash -c` job as `source … || exit 1`, so a failed source cannot read as an
 answer (every job in `mac-network.sh` does; jobs in the other scripts predate
 this). Print a file's first lines before a marker with `awk 'NR <= n'`, not
-`head`: a last line without a newline otherwise swallows the marker. A key missing from readable preferences is
+`head`: a last line without a newline otherwise swallows the marker. Seen on
+macOS 27.3 (cause not established): a command gets no ARP entries and no TCP
+socket rows when one of its ancestor processes is an ad-hoc-signed program,
+with `arp -an` and `netstat` still exiting 0. Both were seen under a uv
+Python and Homebrew's GNU `timeout`; the missing ARP entries also under a
+Homebrew Python and a Homebrew `bash` that forked. So a
+listing that should hold something is not an answer when it is empty. An ARP
+table with no address in it is unread when an interface on a broadcast
+network is active or the default gateway is on one (`ARP_DUP_MAC: unknown`),
+and arp having no MAC for the gateway is an answer (`ARP_GATEWAY_MAC: none`
+or `incomplete`) only when the table and the route's interface were read. A `netstat` with no TCP row at
+all is unread (`LISTEN_TCP: unknown`, `OPEN_TCP_PORTS: unknown`): `lsof`
+there only supplies this user's listeners, it does not vouch for "none".
+Both rules can call a truly empty listing unread; that is the cheaper
+mistake. `run_with_timeout` therefore runs `/usr/bin/timeout` before any
+`timeout` on `PATH` (`MAC_DIAG_SYSTEM_TIMEOUT` names another file or, set
+empty, turns it off; tests use both). The `bash -c` probes and the `env bash`
+first line still resolve `bash` through `PATH`. Not guarded: the routing
+table and the established-connections fallback in `mac-network.sh` read the
+same data and stay `ok` (display only). A key missing from readable preferences is
 `not_set` / `not-set`, from unreadable ones `unknown`; tests point
 `MAC_DIAG_SU_PREFS_DOMAIN` and `MAC_DIAG_LOGINWINDOW_PREFS_DOMAIN` away from
 this Mac's own preferences. A pre-computed section (`append_job_section`) has
