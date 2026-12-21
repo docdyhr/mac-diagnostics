@@ -1736,6 +1736,99 @@ def test_network_empty_arp_table_with_no_active_lan_is_an_answer(ifconfig, tmp_p
     assert not any("ARP table" in d for d in _details(out))
 
 
+def _ifconfig_calls(listing: str, one: str) -> str:
+    """An ifconfig stub with one shell body for the whole list and another for
+    a single interface, so that each can fail on its own."""
+    return f'#!/bin/sh\nif [ -n "$1" ]; then\n{one}\nfi\n{listing}\n'
+
+
+@pytest.mark.parametrize(
+    "listing",
+    [IFCONFIG_TUNNEL, f"{IFCONFIG_LAN_DOWN}\n{IFCONFIG_TUNNEL}"],
+    ids=["tunnel-only", "lan-inactive"],
+)
+def test_network_interface_list_from_a_failed_ifconfig_is_not_no_lan(listing, tmp_path):
+    """What ifconfig printed before it failed is not the whole list: the
+    interfaces it shows do not say that no LAN is active."""
+    stubs = {
+        **NETWORK_HEALTHY,
+        "route": ROUTE_TUNNEL_ONLY,
+        "ifconfig": _ifconfig_calls(_print(listing, rc=1), _print(IFCONFIG_TUNNEL)),
+        "arp": SILENT,
+    }
+    out = _run("mac-network.sh", tmp_path, stubs)
+    assert "ARP_DUP_MAC: unknown" in out
+    check = _check(out, "arp_table")
+    assert check["result"] == "unknown", check
+    assert check["reason"] == "ARP table could not be read"
+    warns = _details(out, "WARN")
+    assert any(d.startswith("ARP table could not be read") for d in warns)
+
+
+def test_network_arp_rows_are_an_answer_whatever_ifconfig_did(tmp_path):
+    """A table with addresses in it was read: a failed ifconfig changes nothing."""
+    stubs = {
+        **NETWORK_HEALTHY,
+        "route": ROUTE_TUNNEL_ONLY,
+        "ifconfig": _ifconfig_calls(
+            _print(IFCONFIG_TUNNEL, rc=1), _print(IFCONFIG_TUNNEL)
+        ),
+        "arp": _arp("exit 1", _print(ARP_TABLE)),
+    }
+    out = _run("mac-network.sh", tmp_path, stubs)
+    assert "ARP_DUP_MAC: none" in out
+    assert _check(out, "arp_table")["result"] == "ok"
+
+
+def test_network_route_interface_from_a_failed_ifconfig_is_not_a_tunnel(tmp_path):
+    """A first line saying POINTOPOINT, from an ifconfig that then failed, does
+    not make the gateway one that has no ARP entry."""
+    stubs = {
+        **NETWORK_HEALTHY,
+        "route": ROUTE_TUNNEL_GATEWAY,
+        "ifconfig": _ifconfig_calls(
+            _print(IFCONFIG_TUNNEL), _print(IFCONFIG_TUNNEL, rc=1)
+        ),
+        "arp": _arp(_print(ARP_NO_ENTRY.replace("192.0.2.1", "10.8.0.1"), rc=1), ""),
+    }
+    out = _run("mac-network.sh", tmp_path, stubs)
+    title = "ARP table: gateway identity and duplicate MACs"
+    assert "point-to-point" not in _section(out, title)
+    assert "ARP_GATEWAY_MAC: unknown" in out
+    assert "ARP_DUP_MAC: unknown" in out
+    check = _check(out, "arp_table")
+    assert check["result"] == "unknown", check
+    assert check["reason"] == (
+        "gateway MAC could not be read; ARP table could not be read"
+    )
+
+
+def test_network_no_entry_on_an_interface_ifconfig_failed_on_is_unknown(tmp_path):
+    """arp having no entry is an answer only on an interface that was read."""
+    stubs = {
+        **NETWORK_HEALTHY,
+        "ifconfig": _ifconfig_calls(_print(IFCONFIG_LAN), _print(IFCONFIG_LAN, rc=1)),
+        "arp": _arp(_print(ARP_NO_ENTRY, rc=1), _print(ARP_OTHER)),
+    }
+    out = _run("mac-network.sh", tmp_path, stubs)
+    assert "ARP_GATEWAY_MAC: unknown" in out
+    assert "ARP_DUP_MAC: none" in out
+    assert _check(out, "arp_table")["reason"] == "gateway MAC could not be read"
+    assert not any(NO_ARP_ENTRY in d for d in _details(out))
+
+
+def test_network_gateway_mac_is_an_answer_whatever_ifconfig_did(tmp_path):
+    """An address from an arp that exited 0 needs nothing from ifconfig."""
+    stubs = {
+        **NETWORK_HEALTHY,
+        "ifconfig": _ifconfig_calls(_print(IFCONFIG_LAN), _print(IFCONFIG_LAN, rc=1)),
+        "arp": _arp(_print(ARP_GATEWAY), _print(ARP_TABLE)),
+    }
+    out = _run("mac-network.sh", tmp_path, stubs)
+    assert "ARP_GATEWAY_MAC: 0:0:5e:0:53:1" in out
+    assert _check(out, "arp_table")["result"] == "ok"
+
+
 @pytest.mark.parametrize(
     ("ifconfig", "table", "result"),
     [

@@ -154,7 +154,8 @@ Python and Homebrew's GNU `timeout`; the missing ARP entries also under a
 Homebrew Python and a Homebrew `bash` that forked. So a
 listing that should hold something is not an answer when it is empty. An ARP
 table with no address in it is unread when an interface on a broadcast
-network is active or the default gateway is on one (`ARP_DUP_MAC: unknown`),
+network is active, the default gateway is on one, or `ifconfig` listed
+nothing or exited non-zero (`ARP_DUP_MAC: unknown`),
 and arp having no MAC for the gateway is an answer (`ARP_GATEWAY_MAC: none`
 or `incomplete`) only when the table and the route's interface were read. A `netstat` with no TCP row at
 all is unread (`LISTEN_TCP: unknown`, `OPEN_TCP_PORTS: unknown`): `lsof`
