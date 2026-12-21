@@ -85,6 +85,9 @@ emit_memory_findings() {
   local report_file="$1" suggest="${2:-}"
   local mem_free_pct swap_used
   mem_free_pct=$(grep -oE 'free percentage:[[:space:]]+[0-9]+%' "$report_file" | grep -oE '[0-9]+' | head -1 || true)
+  # A script that marks a figure unread printed it, if at all, from a failed
+  # tool: it is not an answer.
+  grep -q '^MEMORY_FREE_PCT: unknown$' "$report_file" && mem_free_pct=""
   if [[ "$mem_free_pct" =~ ^[0-9]+$ ]]; then
     if (( mem_free_pct < 10 )); then
       _finding_maybe_suggest "$suggest" CRIT memory "system-wide memory free is ${mem_free_pct}% — severe memory pressure"
@@ -95,8 +98,17 @@ emit_memory_findings() {
     fi
   fi
   swap_used=$(grep -oE 'vm.swapusage:.*used = [0-9]+([.][0-9]+)?M' "$report_file" | grep -oE 'used = [0-9]+' | grep -oE '[0-9]+' | head -1 || true)
+  grep -q '^SWAP_USED: unknown$' "$report_file" && swap_used=""
   if [[ "$swap_used" =~ ^[0-9]+$ ]] && (( swap_used > 1024 )); then
     _finding_maybe_suggest "$suggest" WARN memory "swap in use: ${swap_used} MB"
+  fi
+  local unread=""
+  grep -q '^MEMORY_FREE_PCT: unknown$' "$report_file" && unread="memory pressure"
+  if grep -q '^SWAP_USED: unknown$' "$report_file"; then
+    unread="${unread:+$unread and }swap usage"
+  fi
+  if [[ -n "$unread" ]]; then
+    finding WARN memory "${unread} could not be read — not assessed"
   fi
 }
 

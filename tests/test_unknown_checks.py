@@ -2472,3 +2472,449 @@ def test_security_hung_lsof_keeps_netstat_ports(printed, tmp_path):
     assert "OPEN_TCP_PORTS: unknown" not in out
     assert _check(out, "sharing_services")["result"] == "ok"
     assert any("Remote Login (SSH) is on" in d for d in _details(out))
+
+
+# --- sections that were empty, or had no check, when a tool failed ------------
+#
+# Each section below used to print nothing (or "not found") under an ok check,
+# or had no check line at all, when its tool failed.
+
+MEMP_OK = (
+    "The system has 17179869184 (4194304 pages with a page size of 4096).\n"
+    "System-wide memory free percentage: 72%"
+)
+SWAP_OK = "vm.swapusage: total = 2048.00M  used = 512.25M  free = 1535.75M  (encrypted)"
+PS_CPU = "  PID  %CPU %MEM COMM\n  901  12.5  1.0 WindowServer\n  902   3.0  0.5 Finder"
+PS_MEM = "  PID %MEM    RSS COMM\n  901  1.0  20000 WindowServer"
+CPU_HEALTHY: dict[str, str] = {
+    "memory_pressure": _say(MEMP_OK),
+    "sysctl": _by_first_arg(
+        {"vm.swapusage": SWAP_OK, "-n": "Mac15,3"}, fallback="hw.memsize: 17179869184"
+    ),
+    "top": _say("Processes: 500 total\nCPU usage: 5.0% user"),
+    "ps": "#!/bin/sh\ncase \"$1\" in\n  -amcwwwxo) cat <<'STUB_EOF'\n"
+    f"{PS_MEM}\nSTUB_EOF\n;;\n  *) cat <<'STUB_EOF'\n{PS_CPU}\nSTUB_EOF\n;;\nesac\n",
+    "vm_stat": _say("Pages free: 1000."),
+    "pmset": _say("No thermal warning level has been recorded"),
+    "notifyutil": _say("com.apple.system.thermalpressurelevel 0"),
+    "log": SILENT,
+}
+
+
+def _cpu(tmp_path: Path, **stubs: str) -> str:
+    return _run("mac-cpu-memory.sh", tmp_path, {**CPU_HEALTHY, **stubs})
+
+
+def test_cpu_memory_sections_that_were_read_are_ok(tmp_path):
+    out = _cpu(tmp_path)
+    for name in ("memory_pressure_status", "swap_usage", "cpu_usage_snapshot"):
+        assert _check(out, name)["result"] == "ok", name
+    assert _check(out, "by_cpu_right_now")["result"] == "ok"
+    assert _check(out, "by_memory_right_now")["result"] == "ok"
+    assert "TOP_CPU_PROC: 12 WindowServer" in out
+    assert any("memory free is 72%" in d for d in _details(out, "INFO"))
+    assert not any("could not be read" in d for d in _details(out))
+    # Nothing triggered the unified log.
+    assert _check(out, "memory_pressure_events")["result"] == "skipped"
+
+
+@pytest.mark.parametrize(
+    ("stubs", "unread"),
+    [
+        ({"memory_pressure": REFUSE}, ["memory_pressure_status"]),
+        # A percentage from a memory_pressure that then failed is not an answer.
+        ({"memory_pressure": _say(MEMP_OK, rc=1)}, ["memory_pressure_status"]),
+        (
+            {"memory_pressure": _say("System-wide memory free percentage")},
+            ["memory_pressure_status"],
+        ),
+        (
+            {"sysctl": _by_first_arg({"vm.swapusage": "x"}, fallback="hw.memsize: 1")},
+            ["swap_usage"],
+        ),
+        (
+            # A figure from a sysctl that then failed is not an answer either.
+            {
+                "sysctl": '#!/bin/sh\nif [ "$1" = vm.swapusage ]; then\n'
+                f"{_print(SWAP_OK, rc=1)}\nfi\necho 'hw.memsize: 1'\n"
+            },
+            ["swap_usage"],
+        ),
+        (
+            {"memory_pressure": REFUSE, "sysctl": _by_first_arg({}, fallback="")},
+            ["memory_pressure_status", "swap_usage"],
+        ),
+    ],
+    ids=[
+        "memp-refused",
+        "memp-exit-1",
+        "memp-no-figure",
+        "swap-no-figure",
+        "swap-exit-1",
+        "both",
+    ],
+)
+def test_cpu_memory_figure_not_read_is_unknown_and_opens_the_log(
+    stubs, unread, tmp_path
+):
+    out = _cpu(tmp_path, **stubs)
+    for name in unread:
+        assert _check(out, name)["result"] == "unknown", name
+    assert ("MEMORY_FREE_PCT: unknown" in out) == ("memory_pressure_status" in unread)
+    assert ("SWAP_USED: unknown" in out) == ("swap_usage" in unread)
+    what = " and ".join(
+        {"memory_pressure_status": "memory pressure", "swap_usage": "swap usage"}[n]
+        for n in unread
+    )
+    warns = [d for d in _details(out, "WARN") if "could not be read" in d]
+    assert warns == [f"{what} could not be read — not assessed"]
+    if "memory_pressure_status" in unread:
+        assert not any("memory free is" in d for d in _details(out))
+    # An unread trigger is not "no trigger": the unified log is read instead.
+    assert _check(out, "memory_pressure_events")["result"] == "ok"
+
+
+@pytest.mark.parametrize(
+    "top",
+    [REFUSE, SILENT, _say("Processes: 500 total", rc=1)],
+    ids=["refused", "silent", "exit-1"],
+)
+def test_cpu_top_snapshot_not_read_is_unknown(top, tmp_path):
+    out = _cpu(tmp_path, top=top)
+    assert _check(out, "cpu_usage_snapshot")["result"] == "unknown"
+
+
+@pytest.mark.parametrize(
+    "ps",
+    [REFUSE, _say("  PID  %CPU %MEM COMM"), _say(PS_CPU, rc=1)],
+    ids=["refused", "header-only", "exit-1"],
+)
+def test_cpu_process_lists_not_read_are_unknown(ps, tmp_path):
+    out = _cpu(tmp_path, ps=ps)
+    for name in ("by_cpu_right_now", "by_memory_right_now"):
+        check = _check(out, name)
+        assert check["result"] == "unknown", name
+        assert check["reason"].startswith("ps failed or listed no process"), check
+    assert "TOP_CPU_PROC" not in out
+
+
+DISKUTIL_LIST = (
+    "/dev/disk0 (internal, physical):\n"
+    "   #:                       TYPE NAME                    SIZE       IDENTIFIER\n"
+    "   0:      GUID_partition_scheme                        *1.0 TB     disk0\n\n"
+    "/dev/disk2 (external, physical):\n"
+    "   0:      GUID_partition_scheme                        *2.0 TB     disk2\n\n"
+    "/dev/disk3 (synthesized):\n"
+    "   0:      APFS Container Scheme -                      +1.0 TB     disk3\n\n"
+    "/dev/disk4 (disk image):\n"
+    "   0:      GUID_partition_scheme                        +1.0 GB     disk4"
+)
+
+
+def _diskinfo(smart: str, device: str) -> str:
+    # diskutil's real padding: the regression was a match on one space.
+    return (
+        f"   Device Identifier:         {device}\n"
+        f"   Device Node:               /dev/{device}\n"
+        f"   SMART Status:              {smart}"
+    )
+
+
+def _diskutil(list_body: str, info: dict[str, str]) -> str:
+    """`info` answers `diskutil info /dev/<disk>`; any other disk, and the boot
+    volume (`diskutil info /`), says Verified, which must not count."""
+    cases = "".join(f"  /dev/{d}) {body} ;;\n" for d, body in info.items())
+    other = _print(_diskinfo("Verified", "disk3"))
+    return (
+        '#!/bin/sh\nif [ "$1" = list ]; then\n'
+        f'{list_body}\nfi\nif [ "$1" = info ]; then\ncase "$2" in\n'
+        f"{cases}  *) {other} ;;\nesac\nfi\nexit 0\n"
+    )
+
+
+def _disk(tmp_path: Path, diskutil: str) -> str:
+    stubs = {**DISK_STUBS, "tmutil": TMUTIL_NOTHING, "diskutil": diskutil}
+    return _run("mac-disk-health.sh", tmp_path, stubs)
+
+
+def _smart_details(out: str) -> list[tuple[str, str]]:
+    return [
+        (f["severity"], f["detail"])
+        for f in extract_findings(out)
+        if "SMART" in f["detail"]
+    ]
+
+
+@pytest.mark.parametrize(
+    ("disk0", "disk2", "expected"),
+    [
+        (
+            "Verified",
+            "Verified",
+            [("INFO", "SMART status verified on 2 physical disk(s)")],
+        ),
+        (
+            "Failing",
+            "Verified",
+            [("CRIT", "1 disk(s) report SMART Status: Failing — back up immediately")],
+        ),
+        (
+            "Verified",
+            "Not Supported",
+            [
+                ("INFO", "SMART status verified on 1 physical disk(s)"),
+                (
+                    "INFO",
+                    "1 physical disk(s) do not report SMART status (common for"
+                    " external USB disks) — not checked",
+                ),
+            ],
+        ),
+    ],
+    ids=["verified", "failing", "external-not-supported"],
+)
+def test_disk_smart_status_with_diskutils_padding_is_read(
+    disk0, disk2, expected, tmp_path
+):
+    diskutil = _diskutil(
+        _print(DISKUTIL_LIST),
+        {
+            "disk0": _print(_diskinfo(disk0, "disk0")),
+            "disk2": _print(_diskinfo(disk2, "disk2")),
+        },
+    )
+    out = _disk(tmp_path, diskutil)
+    assert _check(out, "smart_status")["result"] == "ok"
+    # Physical disks only: not the container, not the disk image.
+    assert "--- /dev/disk3 ---" not in out
+    assert "--- /dev/disk4 ---" not in out
+    assert f"SMART_STATUS: /dev/disk0 {disk0}\n" in out
+    assert _smart_details(out) == expected
+
+
+@pytest.mark.parametrize(
+    "list_body",
+    [
+        "exit 1",
+        "exit 0",
+        _print(DISKUTIL_LIST, rc=1),
+        _print(DISKUTIL_LIST.split("\n\n")[3]),
+    ],
+    ids=["refused", "empty", "exit-1", "images-only"],
+)
+def test_disk_list_not_read_is_not_no_disks(list_body, tmp_path):
+    out = _disk(tmp_path, _diskutil(list_body, {}))
+    check = _check(out, "smart_status")
+    assert check["result"] == "unknown"
+    assert check["reason"].startswith("disk list could not be read")
+    # The boot volume section's own "SMART Status: Verified" is not a disk check.
+    assert _smart_details(out) == [
+        (
+            "WARN",
+            "SMART status could not be read (all disks) — disk health not checked"
+            " there",
+        )
+    ]
+
+
+def test_disk_info_not_read_for_one_disk_is_named(tmp_path):
+    diskutil = _diskutil(
+        _print(DISKUTIL_LIST),
+        {"disk0": _print(_diskinfo("Verified", "disk0")), "disk2": "exit 1"},
+    )
+    out = _disk(tmp_path, diskutil)
+    check = _check(out, "smart_status")
+    assert check["result"] == "unknown"
+    assert check["reason"] == "disk info could not be read for /dev/disk2"
+    # "verified" would hide the disk that was not checked.
+    assert _smart_details(out) == [
+        (
+            "WARN",
+            "SMART status could not be read (/dev/disk2) — disk health not checked"
+            " there",
+        )
+    ]
+
+
+def test_disk_smart_job_that_did_not_finish_is_not_verified(tmp_path):
+    """A job run stopped printed no marker for the disks it did not reach."""
+    findings = _fixture_details(
+        "mac-disk-health.sh",
+        "SMART_STATUS: /dev/disk0 Verified\n"
+        "CHECK:UNKNOWN:run_smart_status_for_all_physical_disks: command exited 124\n",
+        tmp_path,
+    )
+    assert [(s, d) for s, d in findings if "SMART" in d] == [
+        (
+            "WARN",
+            "SMART status could not be read (the SMART check did not finish) — disk"
+            " health not checked there",
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    ("stubs", "warn"),
+    [
+        ({}, "memory pressure could not be read — not assessed"),
+        (
+            {"memory_pressure": _say(MEMP_OK, rc=1)},
+            "memory pressure could not be read — not assessed",
+        ),
+        (
+            {"memory_pressure": _say(MEMP_OK), "sysctl": REFUSE},
+            "swap usage could not be read — not assessed",
+        ),
+    ],
+    ids=["memp-silent", "memp-exit-1", "swap-refused"],
+)
+def test_quick_health_memory_figure_not_read_is_unknown(stubs, warn, tmp_path):
+    out = _run("mac-quick-health.sh", tmp_path, {**QUICK_STUBS, **stubs})
+    unread = "memory_pressure" if "memory" in warn else "swap_usage"
+    assert _check(out, unread)["result"] == "unknown"
+    warns = [
+        d for d in _details(out, "WARN") if "could not be read — not assessed" in d
+    ]
+    assert warns == [warn]
+    if "memory" in warn:
+        assert not any("memory free is" in d for d in _details(out))
+
+
+def test_quick_health_memory_figures_read_are_ok(tmp_path):
+    stubs = {**QUICK_STUBS, "memory_pressure": _say(MEMP_OK)}
+    out = _run("mac-quick-health.sh", tmp_path, stubs)
+    assert _check(out, "memory_pressure")["result"] == "ok"
+    assert _check(out, "swap_usage")["result"] == "ok"
+    assert any("memory free is 72%" in d for d in _details(out, "INFO"))
+
+
+def _node_env(tmp_path: Path) -> dict[str, str]:
+    """No Homebrew npm, so no run reaches the npm registry."""
+    prefix = tmp_path / "brew"
+    prefix.mkdir(exist_ok=True)
+    return {"MAC_DIAG_BREW_PREFIX": str(prefix)}
+
+
+NODE_TOOLS_OK = {
+    "node": _say("v22.0.0"),
+    "npm": _by_first_arg({"--version": "10.0.0", "config": "/tmp/prefix"}),
+    "bun": _say("1.1.0"),
+    "uv": _by_first_arg({"--version": "uv 0.5.0", "tool": "No tools installed"}),
+}
+
+
+@pytest.mark.parametrize(
+    ("tool", "stub", "check", "reason"),
+    [
+        ("node", REFUSE, "active_node_binary", "node version could not be read"),
+        (
+            "npm",
+            _by_first_arg({"config": "/tmp/prefix"}),
+            "active_npm",
+            "npm version could not be read",
+        ),
+        ("npm", REFUSE, "active_npm", "npm version and npm prefix could not be read"),
+        ("bun", REFUSE, "bun_version", "bun version could not be read"),
+        ("uv", REFUSE, "uv_uvx", "uv version and uv tool list could not be read"),
+    ],
+    ids=["node", "npm-version-empty", "npm-refused", "bun", "uv"],
+)
+def test_node_tool_on_path_that_fails_is_unknown_not_missing(
+    tool, stub, check, reason, tmp_path
+):
+    out = _run(
+        "mac-node-packages.sh",
+        tmp_path,
+        {**NODE_TOOLS_OK, tool: stub},
+        **_node_env(tmp_path),
+    )
+    got = _check(out, check)
+    assert got["result"] == "unknown", got
+    assert got["reason"] == reason
+    assert f"({tool} not found)" not in out
+    assert f"{tool} not found on PATH" not in out
+
+
+def test_node_tools_that_answer_are_ok(tmp_path):
+    out = _run("mac-node-packages.sh", tmp_path, NODE_TOOLS_OK, **_node_env(tmp_path))
+    for check in ("active_node_binary", "active_npm", "bun_version", "uv_uvx"):
+        assert _check(out, check)["result"] == "ok", check
+
+
+def test_node_update_sections_carry_checks(tmp_path):
+    out = _run("mac-node-update.sh", tmp_path, NODE_TOOLS_OK, **_node_env(tmp_path))
+    assert _check(out, "current_versions")["result"] == "ok"
+    assert "npm     : 10.0.0" in out
+    outdated = _check(out, "npm_outdated")
+    assert outdated == {
+        "name": "run_npm_outdated_global_packages",
+        "result": "skipped",
+        "reason": "Homebrew npm not found",
+    }
+    assert _check(out, "bun_global_tools")["result"] == "ok"
+
+
+def test_node_update_version_that_failed_is_not_not_found(tmp_path):
+    stubs = {**NODE_TOOLS_OK, "npm": REFUSE, "uv": SILENT}
+    out = _run("mac-node-update.sh", tmp_path, stubs, **_node_env(tmp_path))
+    assert "npm     : failed (exit 1)" in out
+    assert "uv      : failed (exit 0)" in out
+    check = _check(out, "current_versions")
+    assert check["result"] == "unknown"
+    assert check["reason"] == "version could not be read: npm, uv"
+
+
+LSOF_ESTABLISHED = (
+    "COMMAND PID  USER   FD TYPE DEVICE SIZE/OFF NODE NAME\n"
+    "Mail    903 alice   20u IPv4 0x3      0t0  TCP 192.0.2.10:50799->198.51.100.8:993"
+    " (ESTABLISHED)"
+)
+
+
+@pytest.mark.parametrize(
+    ("lsof", "netstat", "shown"),
+    [
+        (_say(LSOF_ESTABLISHED), SILENT, "Mail    903"),
+        (SILENT, NETSTAT_READ, "198.51.100.8.993"),
+        (SILENT, _say(NETSTAT_NOT_LISTENING.replace("ESTABLISHED", "TIME_WAIT")), None),
+    ],
+    ids=["lsof", "netstat-fallback", "netstat-none-established"],
+)
+def test_network_established_connections_read_are_ok(lsof, netstat, shown, tmp_path):
+    out = _run(
+        "mac-network.sh",
+        tmp_path,
+        {**NETWORK_HEALTHY, "lsof": lsof, "netstat": netstat},
+    )
+    section = _section(out, "Active ESTABLISHED connections (with owning process)")
+    assert _check(out, "established_connections")["result"] == "ok"
+    if shown:
+        assert shown in section
+    else:
+        assert "No established TCP connection." in section
+
+
+@pytest.mark.parametrize(
+    ("netstat", "why"),
+    [
+        (_say(NETSTAT_NO_TCP), "netstat listed no TCP sockets"),
+        (SILENT, "netstat listed no TCP sockets"),
+        (_say(NETSTAT_OPEN, rc=1), "netstat exited 1"),
+    ],
+    ids=["unix-rows-only", "no-output", "listed-then-exit-1"],
+)
+def test_network_established_connections_not_read_are_unknown(netstat, why, tmp_path):
+    """lsof lists only this user's connections; a netstat with no TCP row is
+    the server's view on macOS 27.3, not "no connection"."""
+    out = _run(
+        "mac-network.sh",
+        tmp_path,
+        {**NETWORK_HEALTHY, "lsof": SILENT, "netstat": netstat},
+    )
+    check = _check(out, "established_connections")
+    assert check["result"] == "unknown"
+    assert check["reason"] == (
+        f"established connections could not be read (lsof listed none; {why})"
+    )
+    section = _section(out, "Active ESTABLISHED connections (with owning process)")
+    assert "198.51.100.8" not in section

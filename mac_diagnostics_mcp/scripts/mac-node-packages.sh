@@ -90,8 +90,27 @@ EOF
 check_findings_fixture
 init_report "mac-node-packages" "macOS Node.js / Bun Package Audit Report"
 
+# A tool that is on PATH and fails to give its version is not "not found":
+# each section below says which, and an unread version is an unknown check.
+# shellcheck disable=SC2016
 run --timeout 15 "Active node binary and version" \
-  /bin/bash -c "if command -v node >/dev/null 2>&1; then command -v node; node --version 2>/dev/null; echo 'NODE_FOUND: yes'; else echo 'node not found on PATH'; echo 'NODE_FOUND: no'; fi"
+  /bin/bash -c '
+    if command -v node >/dev/null 2>&1; then
+      command -v node
+      rc=0
+      v=$(node --version 2>/dev/null) || rc=$?
+      echo "NODE_FOUND: yes"
+      if [[ $rc -ne 0 || -z "$v" ]]; then
+        echo "(node --version failed, exit $rc)"
+        echo "CHECK_STATE: unknown node version could not be read"
+      else
+        echo "$v"
+      fi
+    else
+      echo "node not found on PATH"
+      echo "NODE_FOUND: no"
+    fi
+  '
 
 # shellcheck disable=SC2016
 run --timeout 15 "All Node.js installations found on PATH" \
@@ -134,14 +153,38 @@ run --timeout 10 "Node version manager detection" \
 run --timeout 15 "Active npm: version and prefix" \
   /bin/bash -c '
     brew_prefix="$1"
+    unread=""
     echo "\$ npm --version"
-    npm --version 2>&1 || echo "(npm not found)"
+    if command -v npm >/dev/null 2>&1; then
+      rc=0
+      v=$(npm --version 2>&1) || rc=$?
+      printf "%s\n" "$v"
+      if [[ $rc -ne 0 || -z "$v" ]]; then
+        echo "(npm --version failed, exit $rc)"
+        unread="npm version"
+      fi
+    else
+      echo "(npm not found)"
+    fi
     echo
     echo "\$ command -v npm"
     command -v npm 2>/dev/null || echo "(not on PATH)"
     echo
     echo "\$ npm config get prefix"
-    npm config get prefix 2>&1 || echo "(failed)"
+    if command -v npm >/dev/null 2>&1; then
+      rc=0
+      p=$(npm config get prefix 2>&1) || rc=$?
+      printf "%s\n" "$p"
+      if [[ $rc -ne 0 || -z "$p" ]]; then
+        echo "(npm config get prefix failed, exit $rc)"
+        unread="${unread:+$unread and }npm prefix"
+      fi
+    else
+      echo "(npm not found)"
+    fi
+    if [[ -n "$unread" ]]; then
+      echo "CHECK_STATE: unknown $unread could not be read"
+    fi
     echo
     echo "Note: If prefix shows a Zed or Claude Code path, that is expected — those tools"
     echo "override npm prefix per-process. Your Homebrew npm prefix ($brew_prefix) is"
@@ -193,6 +236,7 @@ run --timeout 30 "Claude Code internal npm (Hermes — informational only)" \
 # shellcheck disable=SC2016
 run --timeout 15 "Bun: version and global tools" \
   /bin/bash -c '
+    unread=""
     bun_bin=$(command -v bun 2>/dev/null || true)
     if [[ -z "$bun_bin" ]]; then
       echo "bun not found on PATH"
@@ -203,7 +247,13 @@ run --timeout 15 "Bun: version and global tools" \
       echo "$bun_bin"
       echo
       echo "\$ bun --version"
-      bun --version 2>&1 || true
+      rc=0
+      v=$(bun --version 2>&1) || rc=$?
+      printf "%s\n" "$v"
+      if [[ $rc -ne 0 || -z "$v" ]]; then
+        echo "(bun --version failed, exit $rc)"
+        unread="bun version"
+      fi
       echo
       echo "Note: '\''bun update -g'\'' requires a project lockfile and does not update global tools."
       echo "To upgrade bun itself: brew upgrade bun"
@@ -211,9 +261,15 @@ run --timeout 15 "Bun: version and global tools" \
     echo
     echo "Global Bun tools (~/.bun/bin):"
     if [[ -d "$HOME/.bun/bin" ]]; then
-      ls -la "$HOME/.bun/bin" 2>/dev/null || echo "  (directory exists but listing failed)"
+      if ! ls -la "$HOME/.bun/bin" 2>/dev/null; then
+        echo "  (directory exists but listing failed)"
+        unread="${unread:+$unread and }global Bun tools"
+      fi
     else
       echo "  ~/.bun/bin not found (no global Bun tools installed)"
+    fi
+    if [[ -n "$unread" ]]; then
+      echo "CHECK_STATE: unknown $unread could not be read"
     fi
   '
 
@@ -224,11 +280,24 @@ run --timeout 20 "uv / uvx: Python tool runner" \
     if [[ -z "$uv_bin" ]]; then
       echo "uv not found on PATH"
     else
+      unread=""
       echo "\$ uv --version"
-      uv --version 2>&1 || true
+      rc=0
+      v=$(uv --version 2>&1) || rc=$?
+      printf "%s\n" "$v"
+      if [[ $rc -ne 0 || -z "$v" ]]; then
+        echo "(uv --version failed, exit $rc)"
+        unread="uv version"
+      fi
       echo
       echo "\$ uv tool list"
-      uv tool list 2>&1 || echo "(uv tool list failed)"
+      if ! uv tool list 2>&1; then
+        echo "(uv tool list failed)"
+        unread="${unread:+$unread and }uv tool list"
+      fi
+      if [[ -n "$unread" ]]; then
+        echo "CHECK_STATE: unknown $unread could not be read"
+      fi
     fi
   '
 
