@@ -538,7 +538,11 @@ finish_report() {
 
 # Detect Homebrew prefix dynamically (Apple Silicon /opt/homebrew, Intel /usr/local).
 detect_brew_prefix() {
-  if [[ -x /opt/homebrew/bin/brew ]]; then
+  # MAC_DIAG_BREW_PREFIX names another prefix (tests: one with no npm, so a
+  # run never reaches the registry).
+  if [[ -n "${MAC_DIAG_BREW_PREFIX:-}" ]]; then
+    echo "$MAC_DIAG_BREW_PREFIX"
+  elif [[ -x /opt/homebrew/bin/brew ]]; then
     echo "/opt/homebrew"
   elif [[ -x /usr/local/bin/brew ]]; then
     echo "/usr/local"

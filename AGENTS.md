@@ -175,14 +175,20 @@ empty, turns it off; tests use both). For the same reason no `bash` is found
 through `PATH`: the runner starts a script as `/bin/bash <script>`, every
 script's first line is `#!/bin/bash`, and every probe shell is `/bin/bash -c`
 or `/bin/bash <file>` (`tests/test_system_bash.py` fails on a `bash` started
-by name). Not guarded: the routing
-table and the established-connections fallback in `mac-network.sh` read the
-same data and stay `ok` (display only). A key missing from readable preferences is
+by name). The
+established-connections section follows the same rule: lsof listing nothing
+falls back to netstat, and a netstat with no TCP row makes it `unknown`. Not
+guarded: the routing table in `mac-network.sh` reads the same data and stays
+`ok` (display only). A key missing from readable preferences is
 `not_set` / `not-set`, from unreadable ones `unknown`; tests point
 `MAC_DIAG_SU_PREFS_DOMAIN` and `MAC_DIAG_LOGINWINDOW_PREFS_DOMAIN` away from
-this Mac's own preferences. A pre-computed section (`append_job_section`) has
-no check unless its content file ends with a `check_result` line, as the two
-`pmset` sections of `mac-sleep-investigate.sh` do.
+this Mac's own preferences, and `MAC_DIAG_BREW_PREFIX` away from this Mac's
+Homebrew npm (so no test reaches the registry). A pre-computed section
+(`append_job_section`), or one written straight into the report, has no check
+unless it ends with a `check_result` line, as the two `pmset` sections of
+`mac-sleep-investigate.sh`, the memory-pressure and swap sections of
+`mac-cpu-memory.sh` and the versions, npm outdated, Bun snapshot and upgrade
+sections of `mac-node-update.sh` do.
 `runner.extract_checks()` lifts these into `checks` and `coverage` in every
 structured result. `ok` means collection ran, not that the domain is healthy;
 findings still carry severity. A CHECK-aware run with no usable `ok`/`issue`

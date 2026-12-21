@@ -746,8 +746,44 @@ run --timeout 15 "Wi-Fi interface summary" \
     fi
   '
 
+# lsof names the owning process of this user's connections; netstat, the
+# fallback, lists all of them. Neither listing anything is "none" only from a
+# netstat that listed TCP sockets: see the listening-ports job below.
+# shellcheck disable=SC2016
 run --timeout 15 "Active ESTABLISHED connections (with owning process)" \
-  /bin/bash -c "out=\$(lsof -nP -iTCP -sTCP:ESTABLISHED 2>/dev/null | head -40); if [[ -n \"\$out\" ]]; then echo \"\$out\"; else netstat -an | grep -i established | head -30; fi"
+  /bin/bash -c '
+    # shellcheck source=mac_diagnostics_mcp/scripts/lib-common.sh
+    source "$1/lib-common.sh" || exit 1
+    lsof_rc=0
+    out=$(run_with_timeout 5 lsof -nP -iTCP -sTCP:ESTABLISHED 2>/dev/null) || lsof_rc=$?
+    if [[ -n "$out" ]]; then
+      printf "%s\n" "$out" | awk "NR <= 40"
+      if [[ $lsof_rc -eq 124 ]]; then
+        echo "lsof timed out: the list above may be incomplete."
+      fi
+      exit 0
+    fi
+    ns_rc=0
+    ns=$(run_with_timeout 6 netstat -an -p tcp 2>/dev/null) || ns_rc=$?
+    tcp_rows=$(printf "%s\n" "$ns" | grep -cE "^tcp" || true)
+    if [[ $ns_rc -eq 124 ]]; then
+      why="netstat timed out"
+    elif [[ $ns_rc -ne 0 ]]; then
+      why="netstat exited $ns_rc"
+    elif [[ "${tcp_rows:-0}" -eq 0 ]]; then
+      why="netstat listed no TCP sockets"
+    else
+      est=$(printf "%s\n" "$ns" | grep -i established | awk "NR <= 30" || true)
+      if [[ -n "$est" ]]; then
+        echo "$est"
+      else
+        echo "No established TCP connection."
+      fi
+      exit 0
+    fi
+    echo "Established connections could not be read (lsof listed none; $why)."
+    echo "CHECK_STATE: unknown established connections could not be read (lsof listed none; $why)"
+  ' _ "$SCRIPT_DIR"
 
 # shellcheck disable=SC2016
 run --timeout 15 "User processes with port-53 (DNS) sockets" \

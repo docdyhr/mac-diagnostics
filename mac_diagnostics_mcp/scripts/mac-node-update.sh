@@ -85,6 +85,41 @@ step_timeout() {
   fi
 }
 
+# One "name    : version" line. A tool on PATH whose --version fails is
+# "failed", not "not found", and is added to VERSIONS_UNREAD.
+VERSIONS_UNREAD=""
+version_line() {
+  local name="$1" v rc=0
+  if ! command -v "$name" >/dev/null 2>&1; then
+    printf '%-8s: not found\n' "$name"
+    return 0
+  fi
+  v=$(run_with_timeout 10 "$name" --version 2>/dev/null) || rc=$?
+  v=$(printf '%s\n' "$v" | awk 'NR == 1')
+  if [[ $rc -ne 0 || -z "$v" ]]; then
+    printf '%-8s: failed (exit %s)\n' "$name" "$rc"
+    VERSIONS_UNREAD="${VERSIONS_UNREAD:+$VERSIONS_UNREAD, }$name"
+  else
+    printf '%-8s: %s\n' "$name" "$v"
+  fi
+}
+
+# The versions section, with its own check line (these sections are written
+# straight into the report, not through `run`).
+versions_section() {
+  local title="$1" t
+  section "$title"
+  VERSIONS_UNREAD=""
+  for t in node npm bun uv; do
+    version_line "$t"
+  done
+  if [[ -n "$VERSIONS_UNREAD" ]]; then
+    check_result UNKNOWN "run_$title" "version could not be read: $VERSIONS_UNREAD"
+  else
+    check_result OK "run_$title"
+  fi
+}
+
 emit_findings() {
   local report_file="$1"
 
@@ -158,26 +193,36 @@ fi
 init_report "mac-node-update" "macOS Node.js / Bun Update Report" "$MODE_LINE"
 
 {
-  section "Current versions"
-  echo "node    : $(node --version 2>/dev/null || echo 'not found')"
-  echo "npm     : $(npm --version 2>/dev/null || echo 'not found')"
-  echo "bun     : $(bun --version 2>/dev/null || echo 'not found')"
-  echo "uv      : $(uv --version 2>/dev/null || echo 'not found')"
+  versions_section "Current versions"
 
-  section "npm outdated global packages (Homebrew npm, prefix $BREW_PREFIX)"
+  outdated_title="npm outdated global packages (Homebrew npm, prefix $BREW_PREFIX)"
+  section "$outdated_title"
   if [[ ! -x "$BREW_PREFIX/bin/npm" ]]; then
     echo "Homebrew npm not found at $BREW_PREFIX/bin/npm — skipping."
     echo "Install: brew install node"
-    echo "NPM_OUTDATED_COUNT: 0"
+    echo "NPM_OUTDATED_COUNT: skipped"
+    check_result SKIPPED "run_npm outdated global packages" "Homebrew npm not found"
   else
-    check_npm_outdated "$BREW_PREFIX/bin/npm" "$BREW_PREFIX" 30
+    outdated_out=$(check_npm_outdated "$BREW_PREFIX/bin/npm" "$BREW_PREFIX" 30)
+    printf '%s\n' "$outdated_out"
+    if grep -qE '^NPM_OUTDATED_COUNT: [0-9]+$' <<< "$outdated_out"; then
+      check_result OK "run_npm outdated global packages"
+    else
+      check_result UNKNOWN "run_npm outdated global packages" "npm outdated count could not be read"
+    fi
   fi
 
   section "Bun global tools snapshot (~/.bun/bin)"
   if [[ -d "$HOME/.bun/bin" ]]; then
-    ls -1 "$HOME/.bun/bin" 2>/dev/null || echo "  (listing failed)"
+    if ls -1 "$HOME/.bun/bin" 2>/dev/null; then
+      check_result OK "run_Bun global tools snapshot"
+    else
+      echo "  (listing failed)"
+      check_result UNKNOWN "run_Bun global tools snapshot" "the Bun tools directory could not be listed"
+    fi
   else
     echo "  ~/.bun/bin not found — no Bun global tools installed"
+    check_result OK "run_Bun global tools snapshot"
   fi
   echo
   echo "Note: 'bun update -g' requires a project lockfile and cannot update global tools."
@@ -202,20 +247,26 @@ if [[ "$APPLY" -eq 1 ]]; then
     if (( t == 0 )); then
       echo "SKIPPED: brew upgrade bun (time budget exhausted)"
       BUDGET_SKIPPED=$((BUDGET_SKIPPED + 1))
+      check_result SKIPPED "run_Upgrading bun" "time budget exhausted"
     elif command -v brew >/dev/null 2>&1 && run_with_timeout 10 brew list bun &>/dev/null; then
       APPLIED_STEPS="${APPLIED_STEPS:+${APPLIED_STEPS}, }brew upgrade bun"
       if ! run_with_timeout "$t" brew upgrade bun 2>&1; then
         echo "brew upgrade bun: failed or timed out"
         UPDATE_ERRORS=$((UPDATE_ERRORS + 1))
+        check_result ISSUE "run_Upgrading bun" "brew upgrade bun failed or timed out"
+      else
+        check_result OK "run_Upgrading bun"
       fi
     else
       echo "bun is not Homebrew-managed — skipping."
       echo "If bun was installed another way, update it with that method."
+      check_result SKIPPED "run_Upgrading bun" "bun is not Homebrew-managed"
     fi
 
     section "Updating Homebrew npm global packages"
     if [[ ! -x "$BREW_PREFIX/bin/npm" ]]; then
       echo "Homebrew npm not found — skipping."
+      check_result SKIPPED "run_Updating Homebrew npm global packages" "Homebrew npm not found"
     else
       echo "\$ $BREW_PREFIX/bin/npm update -g --prefix $BREW_PREFIX"
       echo
@@ -223,11 +274,15 @@ if [[ "$APPLY" -eq 1 ]]; then
       if (( t == 0 )); then
         echo "SKIPPED: npm update -g (time budget exhausted)"
         BUDGET_SKIPPED=$((BUDGET_SKIPPED + 1))
+        check_result SKIPPED "run_Updating Homebrew npm global packages" "time budget exhausted"
       else
         APPLIED_STEPS="${APPLIED_STEPS:+${APPLIED_STEPS}, }npm update -g"
         if ! run_with_timeout "$t" "$BREW_PREFIX/bin/npm" update -g --prefix "$BREW_PREFIX" 2>&1; then
           echo "npm update -g reported errors or timed out"
           UPDATE_ERRORS=$((UPDATE_ERRORS + 1))
+          check_result ISSUE "run_Updating Homebrew npm global packages" "npm update -g reported errors or timed out"
+        else
+          check_result OK "run_Updating Homebrew npm global packages"
         fi
       fi
     fi
@@ -261,11 +316,7 @@ if [[ "$APPLY" -eq 1 ]]; then
       echo "  (no changes)"
     fi
 
-    section "Updated versions"
-    echo "node    : $(node --version 2>/dev/null || echo 'not found')"
-    echo "npm     : $(npm --version 2>/dev/null || echo 'not found')"
-    echo "bun     : $(bun --version 2>/dev/null || echo 'not found')"
-    echo "uv      : $(uv --version 2>/dev/null || echo 'not found')"
+    versions_section "Updated versions"
   } >> "$REPORT"
 
 else

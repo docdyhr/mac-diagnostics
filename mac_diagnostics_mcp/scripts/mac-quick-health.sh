@@ -103,9 +103,31 @@ run --timeout 15 "CPU / memory / network / disk summary" \
 run --timeout 15 "Top 10 processes by CPU" \
   /bin/bash -c "ps -arcwwwxo 'pid %cpu %mem comm' 2>/dev/null | head -11"
 
-run --timeout 15 "Memory pressure" memory_pressure
+# A figure counts only from a tool that exited 0 and printed it: the markers
+# tell emit_memory_findings to ignore anything else.
+# shellcheck disable=SC2016
+run --timeout 15 "Memory pressure" \
+  /bin/bash -c '
+    rc=0
+    out=$(memory_pressure 2>&1) || rc=$?
+    printf "%s\n" "$out"
+    if [[ $rc -ne 0 ]] || ! grep -qE "free percentage:[[:space:]]+[0-9]+%" <<< "$out"; then
+      echo "MEMORY_FREE_PCT: unknown"
+      echo "CHECK_STATE: unknown memory_pressure failed or printed no free percentage (exit $rc)"
+    fi
+  '
 
-run --timeout 15 "Swap usage" sysctl vm.swapusage
+# shellcheck disable=SC2016
+run --timeout 15 "Swap usage" \
+  /bin/bash -c '
+    rc=0
+    out=$(sysctl vm.swapusage 2>&1) || rc=$?
+    printf "%s\n" "$out"
+    if [[ $rc -ne 0 ]] || ! grep -qE "used = [0-9]+([.][0-9]+)?M" <<< "$out"; then
+      echo "SWAP_USED: unknown"
+      echo "CHECK_STATE: unknown sysctl vm.swapusage failed or printed no used figure (exit $rc)"
+    fi
+  '
 
 BOOT_VOL=$(boot_data_volume)
 BOOT_PCT=$(boot_disk_pct)
