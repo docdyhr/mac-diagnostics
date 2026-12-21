@@ -1819,8 +1819,8 @@ LSOF_LISTENERS = (
 GATEWAY_MAC_UNREAD = "MAC address of default gateway 192.0.2.1 could not be read"
 NO_ARP_ENTRY = "no ARP entry for default gateway 192.0.2.1"
 NO_ARP_REPLY = "default gateway 192.0.2.1 has not answered ARP"
-# An interface with an address and no status line, then one that is active
-# and has no IPv4 address: neither is an active interface on a broadcast LAN.
+# An interface with an address and no status line (counted as a LAN: it is
+# not known to be down), and one that is active with no IPv4 address (not one).
 IFCONFIG_NO_STATUS = (
     "vmnet1: flags=8863<UP,BROADCAST,SMART,RUNNING> mtu 1500\n"
     "\tinet 198.51.100.1 netmask 0xffffff00 broadcast 198.51.100.255"
@@ -2011,8 +2011,19 @@ def test_network_duplicate_mac_is_still_reported(mac, tmp_path):
         # ifconfig always lists lo0: nothing from it leaves the LAN unknown.
         (ROUTE_TUNNEL_ONLY, SILENT),
         (ROUTE_TUNNEL_ONLY, REFUSE),
+        # An IPv4 broadcast address with no status line at all: not known to
+        # be down, so it counts as a LAN, the cheaper mistake (Sourcery, #49).
+        (ROUTE_TUNNEL_ONLY, _ifconfig(IFCONFIG_NO_STATUS, IFCONFIG_TUNNEL)),
+        (ROUTE_TUNNEL_ONLY, _ifconfig(IFCONFIG_TUNNEL, IFCONFIG_NO_STATUS)),
     ],
-    ids=["tunnel", "none", "ifconfig-silent", "ifconfig-refused"],
+    ids=[
+        "tunnel",
+        "none",
+        "ifconfig-silent",
+        "ifconfig-refused",
+        "no-status-line",
+        "no-status-line-last",
+    ],
 )
 def test_network_empty_arp_table_on_an_active_lan_is_unread(route, ifconfig, tmp_path):
     """No gateway to look up, but the LAN under a tunnel still has ARP rows."""
@@ -2034,7 +2045,7 @@ def test_network_empty_arp_table_on_an_active_lan_is_unread(route, ifconfig, tmp
         _ifconfig(IFCONFIG_TUNNEL),
         _ifconfig(IFCONFIG_LAN_DOWN, IFCONFIG_TUNNEL),
         # The address and the "active" belong to two different interfaces.
-        _ifconfig(IFCONFIG_NO_STATUS, IFCONFIG_NO_INET, IFCONFIG_TUNNEL),
+        _ifconfig(IFCONFIG_LAN_DOWN, IFCONFIG_NO_INET, IFCONFIG_TUNNEL),
     ],
     ids=["tunnel-only", "lan-inactive", "address-and-status-apart"],
 )
@@ -2296,3 +2307,168 @@ def test_security_sharing_ports_answers_are_ok(netstat, ssh, tmp_path):
     details = _details(out)
     assert any("Remote Login (SSH) is on" in d for d in details) == ssh
     assert not any(SHARING_UNREAD in d for d in details)
+
+
+# --- a tool that hangs --------------------------------------------------------
+#
+# Sourcery on #49: a probe that hangs until run's own timeout leaves no marker,
+# so the job's unread state (and lsof's fallback list) never reaches the
+# findings. Each tool is bounded inside the job instead.
+
+HANG = "exec /bin/sleep 60"
+
+
+ROUTE_UNREAD_WARN = (
+    "default-route interface could not be determined — local link and IP"
+    " assessment incomplete"
+)
+
+
+def _route_warns(details: list[str]) -> list[str]:
+    return [d for d in details if "default" in d or "ARP" in d or "gateway" in d]
+
+
+def test_network_route_unread_with_a_read_table_is_one_finding(tmp_path):
+    """No gateway to look up is not a gateway that was checked; both jobs read
+    the same route, so that is one WARN, not two."""
+    stubs = {**NETWORK_HEALTHY, "route": REFUSE, "arp": _say(ARP_TABLE)}
+    out = _run("mac-network.sh", tmp_path, stubs)
+    assert "ARP_GATEWAY_IP: unknown" in out
+    assert "ARP_DUP_MAC: none" in out
+    check = _check(out, "arp_table")
+    assert check["reason"] == "default gateway could not be determined"
+    assert _route_warns(_details(out, "WARN")) == [
+        f"{ROUTE_UNREAD_WARN}, and gateway identity was not checked"
+    ]
+
+
+def test_network_route_and_table_unread_name_both(tmp_path):
+    stubs = {**NETWORK_HEALTHY, "route": REFUSE, "arp": SILENT}
+    out = _run("mac-network.sh", tmp_path, stubs)
+    assert _route_warns(_details(out, "WARN")) == [
+        f"{ROUTE_UNREAD_WARN}, and gateway identity was not checked",
+        "ARP table could not be read — duplicate MACs (ARP spoofing) were not checked",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("table", "expected"),
+    [
+        (
+            "none",
+            "default gateway could not be determined — gateway identity was not"
+            " checked",
+        ),
+        (
+            "unknown",
+            "default gateway could not be determined and the ARP table could not be"
+            " read — gateway identity and duplicate MACs were not checked",
+        ),
+    ],
+    ids=["table-read", "table-unread"],
+)
+def test_network_gateway_unread_by_the_arp_job_alone_is_a_finding(
+    table, expected, tmp_path
+):
+    """The two jobs read the route separately: when only the ARP job's read
+    failed, the interface WARN is not there to say it."""
+    fixture = f"NET_INTERFACE: en0\nARP_GATEWAY_IP: unknown\nARP_DUP_MAC: {table}\n"
+    findings = _fixture_details("mac-network.sh", fixture, tmp_path)
+    warns = [d for s, d in findings if s == "WARN"]
+    assert _route_warns(warns) == [expected]
+
+
+def test_network_interface_unread_with_a_gateway_read_is_unchanged(tmp_path):
+    fixture = "NET_INTERFACE: unknown\nARP_GATEWAY_IP: 192.0.2.1\nARP_DUP_MAC: none\n"
+    findings = _fixture_details("mac-network.sh", fixture, tmp_path)
+    assert _route_warns([d for s, d in findings if s == "WARN"]) == [ROUTE_UNREAD_WARN]
+
+
+def test_network_hung_arp_table_is_unread_not_a_timed_out_job(tmp_path):
+    stubs = {**NETWORK_HEALTHY, "arp": _arp(_print(ARP_GATEWAY), HANG)}
+    out = _run("mac-network.sh", tmp_path, stubs)
+    assert "ARP_GATEWAY_MAC: 0:0:5e:0:53:1" in out
+    assert "ARP_DUP_MAC: unknown" in out
+    assert _check(out, "arp_table")["reason"] == "ARP table could not be read"
+    warns = _details(out, "WARN")
+    assert any(d.startswith("ARP table could not be read") for d in warns)
+
+
+def test_network_hung_gateway_lookup_is_unread_not_a_timed_out_job(tmp_path):
+    stubs = {**NETWORK_HEALTHY, "arp": _arp(HANG, _print(ARP_TABLE))}
+    out = _run("mac-network.sh", tmp_path, stubs)
+    assert "ARP_GATEWAY_MAC: unknown" in out
+    assert "ARP_DUP_MAC: none" in out
+    assert _check(out, "arp_table")["reason"] == "gateway MAC could not be read"
+    assert any(GATEWAY_MAC_UNREAD in d for d in _details(out, "WARN"))
+
+
+def test_network_hung_ifconfig_still_reads_the_arp_table(tmp_path):
+    stubs = {
+        **NETWORK_HEALTHY,
+        "ifconfig": f"#!/bin/sh\n{HANG}\n",
+        "arp": _arp(_print(ARP_GATEWAY), _print(ARP_TABLE)),
+    }
+    out = _run("mac-network.sh", tmp_path, stubs)
+    assert "ARP_GATEWAY_MAC: 0:0:5e:0:53:1" in out
+    assert "ARP_DUP_MAC: none" in out
+    assert _check(out, "arp_table")["result"] == "ok"
+
+
+def test_network_hung_netstat_falls_back_to_lsof(tmp_path):
+    stubs = {
+        **NETWORK_HEALTHY,
+        "netstat": f"#!/bin/sh\n{HANG}\n",
+        "lsof": _say(LSOF_LISTENERS),
+    }
+    out = _run("mac-network.sh", tmp_path, stubs)
+    assert "LISTEN_TCP: unknown" in out
+    check = _check(out, "listening_ports")
+    assert check["reason"] == (
+        "system-wide TCP listeners could not be read (netstat timed out)"
+    )
+    assert "LISTEN_USER: AirPlay *:5000" in _section(out, "Listening ports")
+
+
+@pytest.mark.parametrize("printed", [False, True], ids=["nothing", "rows-then-hang"])
+def test_network_hung_lsof_still_reports_netstat_unread(printed, tmp_path):
+    rows = f"cat <<'STUB_EOF'\n{LSOF_LISTENERS}\nSTUB_EOF\n" if printed else ""
+    stubs = {
+        **NETWORK_HEALTHY,
+        "netstat": _say(NETSTAT_NO_TCP),
+        "lsof": f"#!/bin/sh\n{rows}{HANG}\n",
+    }
+    out = _run("mac-network.sh", tmp_path, stubs)
+    assert "LISTEN_TCP: unknown" in out
+    section = _section(out, "Listening ports")
+    # What lsof printed before it was stopped is shown, and said to be partial.
+    assert "lsof timed out: the list below may be incomplete." in section
+    assert ("LISTEN_USER: AirPlay *:5000" in section) == printed
+    assert ("lsof listed no listener for this user either" in section) != printed
+    assert _check(out, "listening_ports")["reason"] == (
+        "system-wide TCP listeners could not be read (netstat listed no TCP sockets)"
+    )
+
+
+def test_security_hung_netstat_is_not_no_sharing(tmp_path):
+    out = _security(tmp_path, netstat=f"#!/bin/sh\n{HANG}\n", lsof=_say(LSOF_LISTENERS))
+    assert "OPEN_TCP_PORTS: unknown" in out
+    assert "USER_WILDCARD_LISTEN: AirPlay *:5000" in out
+    assert _check(out, "sharing_services")["reason"] == (
+        "system-wide listening TCP ports could not be read (netstat timed out)"
+    )
+    assert any(SHARING_UNREAD in d for d in _details(out, "WARN"))
+
+
+@pytest.mark.parametrize("printed", [False, True], ids=["nothing", "rows-then-hang"])
+def test_security_hung_lsof_keeps_netstat_ports(printed, tmp_path):
+    rows = f"cat <<'STUB_EOF'\n{LSOF_LISTENERS}\nSTUB_EOF\n" if printed else ""
+    out = _security(
+        tmp_path, netstat=_say(NETSTAT_LISTENING), lsof=f"#!/bin/sh\n{rows}{HANG}\n"
+    )
+    assert "lsof timed out: the LISTEN lines below may be incomplete." in out
+    assert ("USER_WILDCARD_LISTEN: AirPlay *:5000" in out) == printed
+    assert "OPEN_TCP_PORT: 22\n" in out
+    assert "OPEN_TCP_PORTS: unknown" not in out
+    assert _check(out, "sharing_services")["result"] == "ok"
+    assert any("Remote Login (SSH) is on" in d for d in _details(out))

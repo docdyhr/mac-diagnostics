@@ -65,7 +65,12 @@ emit_findings() {
   if [[ "$net_iface" == "none" ]]; then
     finding WARN network "no default-route interface found — local interface, link, and IP configuration need attention"
   elif [[ "$net_iface" == "unknown" ]]; then
-    finding WARN network "default-route interface could not be determined — local link and IP assessment incomplete"
+    # The ARP job read the same route: its unread gateway is said here, once.
+    if [[ "$(val_of ARP_GATEWAY_IP)" == "unknown" ]]; then
+      finding WARN network "default-route interface could not be determined — local link and IP assessment incomplete, and gateway identity was not checked"
+    else
+      finding WARN network "default-route interface could not be determined — local link and IP assessment incomplete"
+    fi
   elif [[ -n "$net_iface" ]]; then
     if [[ "$net_link" == "inactive" ]]; then
       finding WARN network "default-route interface ${net_iface} is inactive — local link is down"
@@ -300,22 +305,27 @@ emit_findings() {
     finding INFO network "default gateway ${gw_ip:-?} is at MAC ${gw_mac} (compare_last diffs flag gateway changes)"
   fi
   # An unread MAC or table is one finding, so one cause is not two WARNs.
+  # An unread gateway (or its MAC) is as unchecked as an unread table.
   local arp_unread="" arp_skipped=""
   if [[ "$gw_mac" == "unknown" ]]; then
-    arp_unread="MAC address of default gateway ${gw_ip:-?}"
+    arp_unread="MAC address of default gateway ${gw_ip:-?} could not be read"
+    arp_skipped="gateway identity was not checked"
+  elif [[ "$gw_ip" == "unknown" && "$net_iface" != "unknown" ]]; then
+    # Only when the interface WARN above did not already say so.
+    arp_unread="default gateway could not be determined"
     arp_skipped="gateway identity was not checked"
   fi
   if grep -q '^ARP_DUP_MAC: unknown$' "$report_file"; then
     if [[ -n "$arp_unread" ]]; then
-      arp_unread="${arp_unread} and the ARP table"
+      arp_unread="${arp_unread% could not be read} and the ARP table could not be read"
       arp_skipped="gateway identity and duplicate MACs were not checked"
     else
-      arp_unread="ARP table"
+      arp_unread="ARP table could not be read"
       arp_skipped="duplicate MACs (ARP spoofing) were not checked"
     fi
   fi
   if [[ -n "$arp_unread" ]]; then
-    finding WARN network "${arp_unread} could not be read — ${arp_skipped}"
+    finding WARN network "${arp_unread} — ${arp_skipped}"
   fi
   while IFS= read -r line; do
     mac=${line#ARP_DUP_MAC: }
@@ -552,10 +562,14 @@ run --timeout 15 "Configuration profiles" \
   '
 
 # shellcheck disable=SC2016
-run --timeout 15 "ARP table: gateway identity and duplicate MACs" \
+run --timeout 20 "ARP table: gateway identity and duplicate MACs" \
   /bin/bash -c '
     # shellcheck source=mac_diagnostics_mcp/scripts/lib-network.sh
     source "$1/lib-network.sh" || exit 1
+    # shellcheck source=mac_diagnostics_mcp/scripts/lib-common.sh
+    source "$1/lib-common.sh" || exit 1
+    # Each tool has its own bound, well inside the job'"'"'s: a hung one is
+    # then unread like a failed one, not a timed-out job with no markers.
     network_default_route
     # ARP is IPv4, so only the IPv4 lookup counts here: its gateway, "none"
     # when it answered without one, "unknown" when it did not answer. What
@@ -571,25 +585,27 @@ run --timeout 15 "ARP table: gateway identity and duplicate MACs" \
     # ancestor processes is an ad-hoc-signed program, such as the uv Python
     # running the MCP server. arp -an lists nothing and exits 0, and arp -n
     # says "no entry" for a gateway that is there. So a table with no address
-    # in it is taken as unread when an interface on a broadcast network is
-    # active or the gateway is on one: the Mac this was found on lists its
+    # in it is taken as unread when an interface with an IPv4 broadcast
+    # address is not reported inactive, or the gateway is on one: the Mac this was found on lists its
     # broadcast and multicast entries there. A Mac whose table really is
     # empty then gets an unknown check, the cheaper of the two mistakes.
     tbl_rc=0
-    tbl=$(arp -an 2>/dev/null) || tbl_rc=$?
+    tbl=$(run_with_timeout 4 arp -an 2>/dev/null) || tbl_rc=$?
     macs=$(printf "%s\n" "$tbl" | grep -oE " at ([0-9a-f]{1,2}:){5}[0-9a-f]{1,2}" || true)
     # ifconfig always lists at least lo0: nothing from it is not "no LAN",
     # and neither is what it printed before it failed.
     ifall_rc=0
-    ifall=$(ifconfig 2>/dev/null) || ifall_rc=$?
+    ifall=$(run_with_timeout 3 ifconfig 2>/dev/null) || ifall_rc=$?
     if [[ $ifall_rc -ne 0 ]]; then ifall=""; fi
-    lan=$(printf "%s\n" "$ifall" | awk "/^[a-z]/ {b = 0} /inet [0-9.]+ .*broadcast/ {b = 1} /status: active/ && b {n++; b = 0} END {print n + 0}" || true)
+    # An interface with an IPv4 broadcast address counts unless its status
+    # says inactive: one with no status line is not known to be down.
+    lan=$(printf "%s\n" "$ifall" | awk "/^[a-z]/ {if (b && s != \"inactive\") n++; b = 0; s = \"\"} /inet [0-9.]+ .*broadcast/ {b = 1} /status: / {s = \$2} END {if (b && s != \"inactive\") n++; print n + 0}" || true)
     # A point-to-point default route (a tunnel) has a gateway and no ARP entry.
     # The interface line counts only from an ifconfig that exited 0.
     p2p="" ifline=""
     if [[ -n "$gw" ]]; then
       if_rc=0
-      if_out=$(ifconfig "$ROUTE_INTERFACE" 2>/dev/null) || if_rc=$?
+      if_out=$(run_with_timeout 3 ifconfig "$ROUTE_INTERFACE" 2>/dev/null) || if_rc=$?
       if [[ $if_rc -eq 0 ]]; then
         ifline=$(printf "%s\n" "$if_out" | awk "NR == 1" || true)
       fi
@@ -613,7 +629,7 @@ run --timeout 15 "ARP table: gateway identity and duplicate MACs" \
       # request with no reply, "none" (arp exits 1) is no entry at all: no
       # reply, or nothing sent lately.
       arp_rc=0
-      arp_out=$(arp -n "$gw" 2>/dev/null) || arp_rc=$?
+      arp_out=$(run_with_timeout 3 arp -n "$gw" 2>/dev/null) || arp_rc=$?
       mac=$(printf "%s\n" "$arp_out" | grep -oE "([0-9a-f]{1,2}:){5}[0-9a-f]{1,2}" | awk "NR == 1" || true)
       absent=""
       if [[ -z "$mac" && -z "$tbl_unread" && -n "$ifline" ]]; then
@@ -755,8 +771,12 @@ run --timeout 15 "User processes with port-53 (DNS) sockets" \
 # shellcheck disable=SC2016
 run --timeout 15 "Listening ports" \
   /bin/bash -c '
+    # shellcheck source=mac_diagnostics_mcp/scripts/lib-common.sh
+    source "$1/lib-common.sh" || exit 1
+    # Bounded inside the job, so a hung netstat still leaves lsof'"'"'s list and
+    # the unknown marker.
     rc=0
-    out=$(netstat -an 2>/dev/null) || rc=$?
+    out=$(run_with_timeout 6 netstat -an 2>/dev/null) || rc=$?
     tcp_rows=$(printf "%s\n" "$out" | grep -cE "^tcp" || true)
     if [[ $rc -eq 0 && "${tcp_rows:-0}" -gt 0 ]]; then
       listen=$(printf "%s\n" "$out" | grep -E "^tcp.*LISTEN" | sort || true)
@@ -768,13 +788,20 @@ run --timeout 15 "Listening ports" \
       echo "LISTEN_TCP: $n"
       exit 0
     fi
-    if [[ $rc -ne 0 ]]; then
+    if [[ $rc -eq 124 ]]; then
+      why="netstat timed out"
+    elif [[ $rc -ne 0 ]]; then
       why="netstat exited $rc"
     else
       why="netstat listed no TCP sockets"
     fi
     echo "System-wide listeners could not be read ($why)."
-    user_listen=$(lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null | awk "NR > 1 {print \$1, \$9}" | sort -u | awk "NR <= 40" || true)
+    lsof_rc=0
+    lsof_out=$(run_with_timeout 5 lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null) || lsof_rc=$?
+    if [[ $lsof_rc -eq 124 ]]; then
+      echo "lsof timed out: the list below may be incomplete."
+    fi
+    user_listen=$(printf "%s\n" "$lsof_out" | awk "NR > 1 {print \$1, \$9}" | sort -u | awk "NR <= 40" || true)
     if [[ -n "$user_listen" ]]; then
       echo "Listeners this user owns (lsof); system services are not in this list:"
       echo "$user_listen" | sed "s/^/LISTEN_USER: /"
@@ -783,7 +810,7 @@ run --timeout 15 "Listening ports" \
     fi
     echo "LISTEN_TCP: unknown"
     echo "CHECK_STATE: unknown system-wide TCP listeners could not be read ($why)"
-  '
+  ' _ "$SCRIPT_DIR"
 
 # Preserve timing detail, but normalize transport failure separately from an
 # HTTP response. curl's HTTP 000 on failure is not an HTTP server response.

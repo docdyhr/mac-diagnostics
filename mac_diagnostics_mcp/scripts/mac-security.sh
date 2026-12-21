@@ -262,18 +262,27 @@ run "Application firewall" \
 # shellcheck disable=SC2016
 run "Sharing services: listening TCP ports" \
   /bin/bash -c '
+    # shellcheck source=mac_diagnostics_mcp/scripts/lib-common.sh
+    source "$1/lib-common.sh" || exit 1
+    # netstat and lsof are bounded inside the job, so a hung one still leaves
+    # the other'"'"'s rows and the unknown marker.
     # Seen on macOS 27.3: netstat gets no TCP row at all, with exit 0, when
     # one of its ancestor processes is an ad-hoc-signed program (the uv Python
     # running the MCP server). A Mac in use is assumed to have TCP sockets
     # open, so no row is taken as unread, not as "no sharing service". A port
     # netstat did list is reported whatever its exit status.
     ns_rc=0
-    ns=$(netstat -an -p tcp 2>/dev/null) || ns_rc=$?
+    ns=$(run_with_timeout 8 netstat -an -p tcp 2>/dev/null) || ns_rc=$?
     printf "%s\n" "$ns" \
       | awk "/LISTEN/ && \$4 !~ /^(127\\.|::1\\.|fe80:)/ {n=split(\$4,a,\".\"); if (a[n] ~ /^[0-9]+$/) print a[n]}" \
       | sort -un \
       | sed "s/^/OPEN_TCP_PORT: /" || true
-    lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null \
+    lsof_rc=0
+    lsof_out=$(run_with_timeout 6 lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null) || lsof_rc=$?
+    if [[ $lsof_rc -eq 124 ]]; then
+      echo "lsof timed out: the LISTEN lines below may be incomplete."
+    fi
+    printf "%s\n" "$lsof_out" \
       | awk "NR>1 {print \$1, \$9}" \
       | sort -u \
       | while read -r proc addr; do
@@ -290,7 +299,9 @@ run "Sharing services: listening TCP ports" \
         done || true
     tcp_rows=$(printf "%s\n" "$ns" | grep -cE "^tcp" || true)
     why=""
-    if [[ $ns_rc -ne 0 ]]; then
+    if [[ $ns_rc -eq 124 ]]; then
+      why="netstat timed out"
+    elif [[ $ns_rc -ne 0 ]]; then
       why="netstat exited $ns_rc"
     elif [[ "${tcp_rows:-0}" -eq 0 ]]; then
       why="netstat listed no TCP sockets"
@@ -299,7 +310,7 @@ run "Sharing services: listening TCP ports" \
       echo "OPEN_TCP_PORTS: unknown"
       echo "CHECK_STATE: unknown system-wide listening TCP ports could not be read ($why)"
     fi
-  '
+  ' _ "$SCRIPT_DIR"
 
 # shellcheck disable=SC2016
 run "Account hygiene" \

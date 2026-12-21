@@ -897,11 +897,16 @@ def test_system_timeout_is_used_before_one_on_path(tmp_path):
     as Homebrew's GNU timeout, got no ARP entries and no TCP socket rows."""
     if not os.access("/usr/bin/timeout", os.X_OK):
         pytest.skip("no /usr/bin/timeout here (macOS before 15)")
+    # The PATH timeout does not bound anything and says so; running the command
+    # with no timeout at all lets it finish. Only /usr/bin/timeout gives 124
+    # after a second (Sourcery on #49: echo passed either way).
+    start = time.monotonic()
     res = _bash_lib(
-        'run_with_timeout 5 /bin/echo ran; echo "rc=$?"',
+        'run_with_timeout 1 /bin/sleep 5; echo "rc=$?"',
         env=_path_timeout_env(tmp_path),
     )
-    assert res.stdout.split() == ["ran", "rc=0"], res.stdout + res.stderr
+    assert time.monotonic() - start < 4
+    assert res.stdout.split() == ["rc=124"], res.stdout + res.stderr
 
 
 @pytest.mark.parametrize("system", ["absent", "", "."], ids=["absent", "empty", "dir"])
