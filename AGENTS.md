@@ -148,7 +148,11 @@ default), with one state (`found` / `none` / `unknown`) for all of them and
 `ROUTE_V4_STATE` for ARP, which is IPv4 only. Source a library inside a
 `bash -c` job as `source … || exit 1`, so a failed source cannot read as an
 answer (every job in `mac-network.sh` does; jobs in the other scripts predate
-this). Print a file's first lines before a marker with `awk 'NR <= n'`, not
+this). A job that prints markers should bound each tool it reads with
+`run_with_timeout` (source `lib-common.sh`), well inside `run`'s own timeout:
+a hung tool is then unread (exit 124, "timed out") and the job still prints
+its markers and fallbacks, where a job killed by `run` prints none. The ARP,
+listening-ports and sharing-ports jobs do; older jobs do not yet. Print a file's first lines before a marker with `awk 'NR <= n'`, not
 `head`: a last line without a newline otherwise swallows the marker. Seen on
 macOS 27.3 (cause not established): a command gets no ARP entries and no TCP
 socket rows when one of its ancestor processes is an ad-hoc-signed program,
@@ -156,8 +160,9 @@ with `arp -an` and `netstat` still exiting 0. Both were seen under a uv
 Python and Homebrew's GNU `timeout`; the missing ARP entries also under a
 Homebrew Python and a Homebrew `bash` that forked. So a
 listing that should hold something is not an answer when it is empty. An ARP
-table with no address in it is unread when an interface on a broadcast
-network is active, the default gateway is on one, or `ifconfig` listed
+table with no address in it is unread when an interface with an IPv4
+broadcast address is not reported `inactive` (one with no `status:` line
+counts), the default gateway is on one, or `ifconfig` listed
 nothing or exited non-zero (`ARP_DUP_MAC: unknown`),
 and arp having no MAC for the gateway is an answer (`ARP_GATEWAY_MAC: none`
 or `incomplete`) only when the table and the route's interface were read. A `netstat` with no TCP row at
