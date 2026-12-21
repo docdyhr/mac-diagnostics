@@ -11,6 +11,10 @@ from mac_diagnostics_mcp import state
 from mac_diagnostics_mcp.state import Delta, Finding
 
 SCRIPTS_DIR = Path(__file__).parent / "scripts"
+# Scripts run under Apple's bash, never one found on PATH: a command gets no
+# ARP entries and no TCP socket rows when an ancestor process is an
+# ad-hoc-signed program (seen on macOS 27.3), and Homebrew's bash is one.
+SYSTEM_BASH = "/bin/bash"
 MAX_OUTPUT_BYTES = 500_000
 # Well below the MCP client's ~240s call timeout, leaving margin for process
 # teardown and the round trip back through the client.
@@ -326,7 +330,7 @@ def _run_diagnostic_raw(
                 time_key, normalized_kwargs[time_key]
             )
 
-    cmd = [str(script), "--stdout"]
+    cmd = [SYSTEM_BASH, str(script), "--stdout"]
     for k, v in normalized_kwargs.items():
         if v is None or v is False:
             continue

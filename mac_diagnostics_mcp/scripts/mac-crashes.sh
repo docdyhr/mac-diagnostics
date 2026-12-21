@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -213,15 +213,15 @@ set_log_time_args "$SINCE"
 
 # shellcheck disable=SC2016
 run "Recent user app crash reports (file listing)" \
-  bash -c 'out=$(find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 1 -type f \( -name "*.crash" -o -name "*.ips" \) -exec stat -f "%m %N" {} + 2>/dev/null | sort -rn | awk "NR <= 20 { sub(/^[0-9]+ /, \"\"); print }"); echo "${out:-None found}"'
+  /bin/bash -c 'out=$(find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 1 -type f \( -name "*.crash" -o -name "*.ips" \) -exec stat -f "%m %N" {} + 2>/dev/null | sort -rn | awk "NR <= 20 { sub(/^[0-9]+ /, \"\"); print }"); echo "${out:-None found}"'
 
 # shellcheck disable=SC2016
 run "Recent system crash/panic reports" \
-  bash -c 'out=$(find /Library/Logs/DiagnosticReports -maxdepth 1 -type f \( -name "*.panic" -o -name "*.crash" -o -name "Kernel-*.ips" -o -name "panic-*.ips" \) -exec stat -f "%m %N" {} + 2>/dev/null | sort -rn | awk "NR <= 20 { sub(/^[0-9]+ /, \"\"); print }"); echo "${out:-None or no access}"'
+  /bin/bash -c 'out=$(find /Library/Logs/DiagnosticReports -maxdepth 1 -type f \( -name "*.panic" -o -name "*.crash" -o -name "Kernel-*.ips" -o -name "panic-*.ips" \) -exec stat -f "%m %N" {} + 2>/dev/null | sort -rn | awk "NR <= 20 { sub(/^[0-9]+ /, \"\"); print }"); echo "${out:-None or no access}"'
 
 # shellcheck disable=SC2016
 run "Most recent user crash reports (first 40 lines each)" \
-  bash -c 'files=$(find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 1 -type f \( -name "*.crash" -o -name "*.ips" \) ! -name "ExcUserFault_*" ! -name "JetsamEvent-*" -exec stat -f "%m %N" {} + 2>/dev/null | sort -rn | awk "NR <= 3 { sub(/^[0-9]+ /, \"\"); print }"); if [[ -z "$files" ]]; then echo "No recent crashes"; else while IFS= read -r f; do echo "--- $f ---"; head -40 "$f" | cut -c1-500; echo; done <<< "$files"; fi'
+  /bin/bash -c 'files=$(find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 1 -type f \( -name "*.crash" -o -name "*.ips" \) ! -name "ExcUserFault_*" ! -name "JetsamEvent-*" -exec stat -f "%m %N" {} + 2>/dev/null | sort -rn | awk "NR <= 3 { sub(/^[0-9]+ /, \"\"); print }"); if [[ -z "$files" ]]; then echo "No recent crashes"; else while IFS= read -r f; do echo "--- $f ---"; head -40 "$f" | cut -c1-500; echo; done <<< "$files"; fi'
 
 CUTOFF=$(since_epoch "$SINCE")
 TREND_OUT="$JOBS_DIR/trend.out"

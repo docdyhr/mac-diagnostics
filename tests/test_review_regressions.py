@@ -39,7 +39,7 @@ def _fixture_findings(script: str, text: str, tmp_path: Path, **env_extra) -> li
     fixture.write_text(text, encoding="utf-8")
     env = {**os.environ, "MAC_DIAG_FINDINGS_FIXTURE": str(fixture), **env_extra}
     res = subprocess.run(
-        ["bash", str(SCRIPTS_DIR / script), "--stdout"],
+        ["/bin/bash", str(SCRIPTS_DIR / script), "--stdout"],
         env=env,
         capture_output=True,
         text=True,
@@ -393,7 +393,7 @@ def test_node_update_apply_refused_without_mutation_env(tmp_path):
         MAC_DIAG_CLAUDE_CONFIG=str(tmp_path / "none.json"),
     )
     res = subprocess.run(
-        ["bash", str(SCRIPTS_DIR / "mac-node-update.sh"), "--stdout", "--apply"],
+        ["/bin/bash", str(SCRIPTS_DIR / "mac-node-update.sh"), "--stdout", "--apply"],
         env=env,
         capture_output=True,
         text=True,
@@ -459,7 +459,7 @@ def test_crashes_trend_scan_classifies_panics_faults_and_hangs(tmp_path):
         + f'\nJOBS_DIR="{tmp_path}"\nHOME="{tmp_path}"\ntrend_scan 1\n'
     )
     res = subprocess.run(
-        ["bash", "-c", snippet, "mac-crashes.sh", "--since", "24h"],
+        ["/bin/bash", "-c", snippet, "mac-crashes.sh", "--since", "24h"],
         capture_output=True,
         text=True,
         timeout=15,
@@ -711,7 +711,7 @@ def test_thermal_pressure_heavy_is_warned(tmp_path):
 def test_thermal_state_command_is_one_shot():
     """pmset -g thermlog streams forever; the shared command must return."""
     start = time.monotonic()
-    res = _bash_lib('bash -c "$THERMAL_STATE_CMD"')
+    res = _bash_lib('/bin/bash -c "$THERMAL_STATE_CMD"')
     assert time.monotonic() - start < 10
     assert "THERMAL_PRESSURE: " in res.stdout
 
@@ -739,7 +739,7 @@ def test_mcp_servers_redacts_secret_args(tmp_path):
     cfg.write_text(json.dumps({"mcpServers": servers}))
     env = {**os.environ, "MAC_DIAG_CLAUDE_CONFIG": str(cfg), "HOME": str(tmp_path)}
     res = subprocess.run(
-        ["bash", str(SCRIPTS_DIR / "mac-mcp-servers.sh"), "--stdout"],
+        ["/bin/bash", str(SCRIPTS_DIR / "mac-mcp-servers.sh"), "--stdout"],
         env=env,
         capture_output=True,
         text=True,
@@ -770,7 +770,7 @@ def test_mcp_redaction_headers_and_no_over_redaction(tmp_path):
     cfg.write_text(json.dumps({"mcpServers": servers}))
     env = {**os.environ, "MAC_DIAG_CLAUDE_CONFIG": str(cfg), "HOME": str(tmp_path)}
     res = subprocess.run(
-        ["bash", str(SCRIPTS_DIR / "mac-mcp-servers.sh"), "--stdout"],
+        ["/bin/bash", str(SCRIPTS_DIR / "mac-mcp-servers.sh"), "--stdout"],
         env=env,
         capture_output=True,
         text=True,
@@ -832,7 +832,7 @@ def test_no_script_prints_full_process_argv():
         assert "bash" in direct.stdout
         assert secret not in direct.stdout
         for command in (
-            'bash -c "$KEEP_AWAKE_PS_CMD" | head -20',
+            '/bin/bash -c "$KEEP_AWAKE_PS_CMD" | head -20',
             "ps -arcwwwxo 'pid %cpu %mem comm' 2>/dev/null | head -20",
             "ps -amcwwwxo 'pid %mem rss comm' 2>/dev/null | head -20",
         ):
@@ -1108,7 +1108,7 @@ def test_crashes_trend_scan_handles_many_apps_and_sequence_suffixes(tmp_path):
         + f'\nJOBS_DIR="{tmp_path}"\nHOME="{tmp_path}"\ntrend_scan 1\n'
     )
     res = subprocess.run(
-        ["bash", "-c", snippet, "mac-crashes.sh", "--since", "24h"],
+        ["/bin/bash", "-c", snippet, "mac-crashes.sh", "--since", "24h"],
         capture_output=True,
         text=True,
         timeout=15,
@@ -1130,7 +1130,7 @@ def test_lib_assess_does_not_skip_com_apple_masquerade_in_user_dir(tmp_path):
         )
     env = {**os.environ, "MAC_DIAG_LAUNCH_DIRS": f"user:{user_dir}"}
     res = subprocess.run(
-        ["bash", str(SCRIPTS_DIR / "lib-assess.sh")],
+        ["/bin/bash", str(SCRIPTS_DIR / "lib-assess.sh")],
         env=env,
         capture_output=True,
         text=True,
@@ -1314,7 +1314,7 @@ def test_mcp_servers_audits_other_clients_without_claude_desktop_warn(tmp_path):
         "MAC_DIAG_CLAUDE_CONFIG": str(tmp_path / "missing-claude.json"),
     }
     res = subprocess.run(
-        ["bash", str(SCRIPTS_DIR / "mac-mcp-servers.sh"), "--stdout"],
+        ["/bin/bash", str(SCRIPTS_DIR / "mac-mcp-servers.sh"), "--stdout"],
         env=env,
         capture_output=True,
         text=True,
@@ -1418,7 +1418,7 @@ def _xprotect_versions(
     stub.chmod(0o755)
     path = f"{bindir}:/usr/bin:/bin"
     res = _bash_lib(
-        'PATH="$P" bash -c "$XPROTECT_VERSIONS_CMD"', env={**os.environ, "P": path}
+        'PATH="$P" /bin/bash -c "$XPROTECT_VERSIONS_CMD"', env={**os.environ, "P": path}
     )
     assert res.returncode == 0, res.stderr
     pairs = (line.split(": ", 1) for line in res.stdout.splitlines())

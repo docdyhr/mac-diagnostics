@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -155,7 +155,7 @@ init_report "mac-network-addons" "macOS Third-Party Network/Security Add-ons Rep
 
 # shellcheck disable=SC2016
 run "Third-party tool inventory" \
-  bash -c '
+  /bin/bash -c '
     check_app() {
       if [[ -d "$2" ]]; then
         v=$(defaults read "$2/Contents/Info" CFBundleShortVersionString 2>/dev/null || echo unknown)
@@ -189,7 +189,7 @@ run "Third-party tool inventory" \
 
 # shellcheck disable=SC2016
 run "Little Snitch status" \
-  bash -c '
+  /bin/bash -c '
     LSCLI="/Applications/Little Snitch.app/Contents/Components/littlesnitch"
     if [[ ! -x "$LSCLI" ]]; then
       echo "LS_PRESENT: no"
@@ -224,7 +224,7 @@ run "Little Snitch status" \
 
 # shellcheck disable=SC2016
 run "Endpoint Security monitors (Mac Monitor / eslogger)" \
-  bash -c '
+  /bin/bash -c '
     MMCLI=""
     if [[ -x /usr/local/bin/macmonitor ]]; then
       MMCLI=/usr/local/bin/macmonitor
@@ -255,7 +255,7 @@ run "Endpoint Security monitors (Mac Monitor / eslogger)" \
 if [[ "$DEEP" -eq 1 ]]; then
   # shellcheck disable=SC2016
   run --timeout 75 "KnockKnock persistence scan" \
-    bash -c '
+    /bin/bash -c '
       KK=/Applications/KnockKnock.app/Contents/MacOS/KnockKnock
       if [[ ! -x "$KK" ]]; then
         echo "KK_PRESENT: no"
@@ -280,7 +280,7 @@ fi
 
 # shellcheck disable=SC2016
 run "dnscrypt-proxy status" \
-  bash -c '
+  /bin/bash -c '
     if ! command -v dnscrypt-proxy >/dev/null 2>&1; then
       echo "DNSCRYPT_PRESENT: no"
       exit 0
@@ -298,7 +298,7 @@ run "dnscrypt-proxy status" \
 if [[ "$DEEP" -eq 1 ]]; then
   # shellcheck disable=SC2016
   run "osquery resolver/socket snapshot" \
-    bash -c '
+    /bin/bash -c '
       if ! command -v osqueryi >/dev/null 2>&1; then
         echo "OSQUERY_PRESENT: no"
         exit 0

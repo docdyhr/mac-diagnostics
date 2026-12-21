@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # lib-backup.sh — normalize raw tmutil output without turning read failures
 # into "none" or treating latest-backup metadata as restoreability evidence.
 

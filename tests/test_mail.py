@@ -61,7 +61,7 @@ def _fixture_findings(script: str, text: str, tmp_path: Path) -> list:
     fixture = tmp_path / "report.txt"
     fixture.write_text(text, encoding="utf-8")
     res = subprocess.run(
-        ["bash", str(SCRIPTS_DIR / script), "--stdout"],
+        ["/bin/bash", str(SCRIPTS_DIR / script), "--stdout"],
         env={**os.environ, "MAC_DIAG_FINDINGS_FIXTURE": str(fixture)},
         capture_output=True,
         text=True,
@@ -73,7 +73,7 @@ def _fixture_findings(script: str, text: str, tmp_path: Path) -> list:
 
 def _run_mail(*args: str, timeout: int = 60) -> subprocess.CompletedProcess:
     return subprocess.run(
-        ["bash", str(MAIL), "--stdout", *args],
+        ["/bin/bash", str(MAIL), "--stdout", *args],
         capture_output=True,
         text=True,
         timeout=timeout,
@@ -875,7 +875,7 @@ def test_every_probe_is_killed_when_the_tool_hangs(tmp_path):
         fake.chmod(0o755)
     start = time.monotonic()
     res = subprocess.run(
-        ["bash", str(MAIL), "--probe-host", "imap.example.com"],
+        ["/bin/bash", str(MAIL), "--probe-host", "imap.example.com"],
         env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"},
         capture_output=True,
         text=True,

@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -166,8 +166,9 @@ Suggested interpretation
    service is reachable beyond localhost — confirm you need it on.
    "Could not be read system-wide" says nothing about those services: seen on
    macOS 27.3 when an ancestor process of this script is an ad-hoc-signed
-   program (a Homebrew bash first on PATH, or a terminal or agent started by
-   one). From a shell with no such ancestor, try:
+   program (a uv or Homebrew Python running the MCP server, Homebrew's bash
+   when it starts this script, or a terminal or agent started by one). From a
+   shell with no such ancestor, try:
    PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/bash <this script>
    or check System Settings -> General -> Sharing.
 3. Unsigned, non-Homebrew ad-hoc, or temp-path persistence items are the
@@ -183,7 +184,7 @@ init_report "mac-security" "macOS Security Audit Report"
 
 # shellcheck disable=SC2016
 run "Core system protection (FileVault / SIP / Gatekeeper)" \
-  bash -c '
+  /bin/bash -c '
     # An answer is its text on the first line (the line emit_findings reads).
     # The reassuring answer (on / enabled) also needs an exit status the tool
     # gives for it: the same text from a tool that then failed is not a
@@ -244,11 +245,11 @@ run "Core system protection (FileVault / SIP / Gatekeeper)" \
 
 # Active and legacy XProtect copies: see XPROTECT_VERSIONS_CMD in lib-common.sh.
 run "XProtect definition versions (active and legacy copies)" \
-  bash -c "$XPROTECT_VERSIONS_CMD"
+  /bin/bash -c "$XPROTECT_VERSIONS_CMD"
 
 # shellcheck disable=SC2016
 run "Application firewall" \
-  bash -c '
+  /bin/bash -c '
     fw=/usr/libexec/ApplicationFirewall/socketfilterfw
     echo "FIREWALL_STATE: $($fw --getglobalstate 2>/dev/null || echo unknown)"
     echo "FIREWALL_STEALTH: $($fw --getstealthmode 2>/dev/null || echo unknown)"
@@ -260,7 +261,7 @@ run "Application firewall" \
 # listeners to process names.
 # shellcheck disable=SC2016
 run "Sharing services: listening TCP ports" \
-  bash -c '
+  /bin/bash -c '
     # Seen on macOS 27.3: netstat gets no TCP row at all, with exit 0, when
     # one of its ancestor processes is an ad-hoc-signed program (the uv Python
     # running the MCP server). A Mac in use is assumed to have TCP sockets
@@ -302,7 +303,7 @@ run "Sharing services: listening TCP ports" \
 
 # shellcheck disable=SC2016
 run "Account hygiene" \
-  bash -c '
+  /bin/bash -c '
     # A missing key is "not-set" only when the preferences themselves read:
     # a file that is not there has no keys, one that cannot be read is unknown.
     dom="$1"
@@ -346,7 +347,7 @@ run "Account hygiene" \
   ' _ "${MAC_DIAG_LOGINWINDOW_PREFS_DOMAIN:-/Library/Preferences/com.apple.loginwindow}"
 
 run --timeout 60 "Persistence items: code-signing spot-check" \
-  bash "$SCRIPT_DIR/lib-assess.sh"
+  /bin/bash "$SCRIPT_DIR/lib-assess.sh"
 
 collect_jobs
 finish_report

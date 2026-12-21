@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -95,7 +95,7 @@ init_report "mac-startup-items" "macOS Startup Items Diagnostic Report"
 
 # shellcheck disable=SC2016
 run "Startup inventory counts" \
-  bash -c '
+  /bin/bash -c '
     # A failed `launchctl list` is not "0 loaded": the count stays unknown.
     tp=unknown
     if ll=$(launchctl list 2>/dev/null); then
@@ -116,16 +116,16 @@ run "Startup inventory counts" \
 run "All running launchctl services" launchctl list
 
 run "Non-Apple launch services (loaded)" \
-  bash -c "$NON_APPLE_LAUNCHCTL_CMD"
+  /bin/bash -c "$NON_APPLE_LAUNCHCTL_CMD"
 
 run "User LaunchAgents (files)" \
-  bash -c "find ~/Library/LaunchAgents -maxdepth 1 -type f -name '*.plist' -print 2>/dev/null | sort | grep . || echo 'None'"
+  /bin/bash -c "find ~/Library/LaunchAgents -maxdepth 1 -type f -name '*.plist' -print 2>/dev/null | sort | grep . || echo 'None'"
 
 run "System LaunchAgents (files)" \
-  bash -c "find /Library/LaunchAgents -maxdepth 1 -type f -name '*.plist' -print 2>/dev/null | sort | grep . || echo 'None'"
+  /bin/bash -c "find /Library/LaunchAgents -maxdepth 1 -type f -name '*.plist' -print 2>/dev/null | sort | grep . || echo 'None'"
 
 run "System LaunchDaemons (files)" \
-  bash -c "find /Library/LaunchDaemons -maxdepth 1 -type f -name '*.plist' -print 2>/dev/null | sort | grep . || echo 'None'"
+  /bin/bash -c "find /Library/LaunchDaemons -maxdepth 1 -type f -name '*.plist' -print 2>/dev/null | sort | grep . || echo 'None'"
 
 # Asking System Events raises a macOS Automation permission prompt and then
 # blocks until the timeout when nobody answers it, so it runs only on request
@@ -142,11 +142,11 @@ run "Startup system profiler" \
   system_profiler SPStartupItemDataType
 
 run "Processes often responsible for keeping Macs awake" \
-  bash -c "$KEEP_AWAKE_PS_CMD"
+  /bin/bash -c "$KEEP_AWAKE_PS_CMD"
 
 if (( ASSESS )); then
   run --timeout 60 "Persistence items: code-signing spot-check" \
-    bash "$SCRIPT_DIR/lib-assess.sh"
+    /bin/bash "$SCRIPT_DIR/lib-assess.sh"
 else
   skip_check "Persistence items: code-signing spot-check"
 fi

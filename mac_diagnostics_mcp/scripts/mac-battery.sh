@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -113,7 +113,7 @@ run "Current battery status" pmset -g batt
 # percentages parse reliably across locales.
 # shellcheck disable=SC2016
 run --timeout 35 "Battery details and health (ioreg + system_profiler)" \
-  bash -c '
+  /bin/bash -c '
     # ioreg exits 0 with no output when no battery matches (a desktop Mac);
     # a failed ioreg is not that answer.
     io_rc=0
@@ -153,10 +153,10 @@ run --timeout 35 "Battery details and health (ioreg + system_profiler)" \
     echo "$sp" | head -120
   '
 
-run "Thermal state" bash -c "$THERMAL_STATE_CMD"
+run "Thermal state" /bin/bash -c "$THERMAL_STATE_CMD"
 
 run "Recent battery / charging events (pmset log)" \
-  bash -c "pmset -g log | grep -Ei 'charge|battery|ac power|dc power|thermal|sleep|wake' | tail -100"
+  /bin/bash -c "pmset -g log | grep -Ei 'charge|battery|ac power|dc power|thermal|sleep|wake' | tail -100"
 
 collect_jobs
 finish_report

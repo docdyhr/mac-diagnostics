@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -150,7 +150,7 @@ ASSERTIONS_SECTION="$JOBS_DIR/assertions.section"
 append_job_section "Current sleep blockers: pmset assertions" "pmset -g assertions" "$ASSERTIONS_SECTION"
 run "Power settings: pmset -g" pmset -g
 run "Scheduled power events" pmset -g sched
-run "Thermal / power state" bash -c "$THERMAL_STATE_CMD"
+run "Thermal / power state" /bin/bash -c "$THERMAL_STATE_CMD"
 
 PMSET_FILTERED="$JOBS_DIR/pmset-filtered.raw"
 grep -Ei 'sleep|wake|darkwake|prevent|failure|assertion|logout' "$PMSET_LOG_RAW" | tail -300 > "$PMSET_FILTERED" || true
@@ -230,16 +230,16 @@ else
 fi
 
 run "Non-Apple launch services (loaded)" \
-  bash -c "$NON_APPLE_LAUNCHCTL_CMD"
+  /bin/bash -c "$NON_APPLE_LAUNCHCTL_CMD"
 
 run "User LaunchAgents" \
-  bash -c "find ~/Library/LaunchAgents -maxdepth 1 -type f -name '*.plist' -print 2>/dev/null | sort"
+  /bin/bash -c "find ~/Library/LaunchAgents -maxdepth 1 -type f -name '*.plist' -print 2>/dev/null | sort"
 
 run "System LaunchDaemons, non-Apple obvious candidates" \
-  bash -c "find /Library/LaunchDaemons /Library/LaunchAgents -maxdepth 1 -type f -name '*.plist' -print 2>/dev/null | sort"
+  /bin/bash -c "find /Library/LaunchDaemons /Library/LaunchAgents -maxdepth 1 -type f -name '*.plist' -print 2>/dev/null | sort"
 
 run "Processes often responsible for keeping Macs awake" \
-  bash -c "$KEEP_AWAKE_PS_CMD"
+  /bin/bash -c "$KEEP_AWAKE_PS_CMD"
 
 if [[ "$VERBOSE" -eq 1 ]]; then
   append_job_section "Verbose pmset log tail" "pmset -g log" "$PMSET_LOG_RAW"

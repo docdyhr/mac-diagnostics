@@ -18,7 +18,7 @@ source .venv/bin/activate
 | Tests | `pytest` |
 | Lint | `ruff check mac_diagnostics_mcp/ tests/` |
 | Format check | `ruff format --check mac_diagnostics_mcp/ tests/` |
-| Shell syntax | `bash -n mac_diagnostics_mcp/scripts/*.sh` |
+| Shell syntax | `/bin/bash -n mac_diagnostics_mcp/scripts/*.sh` (the scripts run under `/bin/bash` 3.2 only) |
 | Shell lint | `shellcheck --shell=bash mac_diagnostics_mcp/scripts/*.sh` |
 | Run the MCP server | `mac-diagnostics-mcp` (console script) or `python -m mac_diagnostics_mcp.server` |
 
@@ -166,8 +166,11 @@ there only supplies this user's listeners, it does not vouch for "none".
 Both rules can call a truly empty listing unread; that is the cheaper
 mistake. `run_with_timeout` therefore runs `/usr/bin/timeout` before any
 `timeout` on `PATH` (`MAC_DIAG_SYSTEM_TIMEOUT` names another file or, set
-empty, turns it off; tests use both). The `bash -c` probes and the `env bash`
-first line still resolve `bash` through `PATH`. Not guarded: the routing
+empty, turns it off; tests use both). For the same reason no `bash` is found
+through `PATH`: the runner starts a script as `/bin/bash <script>`, every
+script's first line is `#!/bin/bash`, and every probe shell is `/bin/bash -c`
+or `/bin/bash <file>` (`tests/test_system_bash.py` fails on a `bash` started
+by name). Not guarded: the routing
 table and the established-connections fallback in `mac-network.sh` read the
 same data and stay `ok` (display only). A key missing from readable preferences is
 `not_set` / `not-set`, from unreadable ones `unknown`; tests point

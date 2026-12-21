@@ -45,7 +45,7 @@ def _fixture_findings(script: str, normalized: str, tmp_path: Path) -> list:
     fixture = tmp_path / f"{script}.raw-normalized.txt"
     fixture.write_text(normalized, encoding="utf-8")
     res = subprocess.run(
-        ["bash", str(SCRIPTS_DIR / script), "--stdout"],
+        ["/bin/bash", str(SCRIPTS_DIR / script), "--stdout"],
         env={**os.environ, "MAC_DIAG_FINDINGS_FIXTURE": str(fixture)},
         capture_output=True,
         text=True,
@@ -687,7 +687,7 @@ def _backup_stub_env(tmp_path: Path, tmutil: str, df: str | None = None):
 
 def _run_backup_with_stubs(env: dict, *args: str):
     return subprocess.run(
-        ["bash", str(SCRIPTS_DIR / "mac-backup.sh"), "--stdout", *args],
+        ["/bin/bash", str(SCRIPTS_DIR / "mac-backup.sh"), "--stdout", *args],
         env=env,
         capture_output=True,
         text=True,

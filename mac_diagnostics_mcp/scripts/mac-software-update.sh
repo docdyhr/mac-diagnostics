@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -113,7 +113,7 @@ init_report "mac-software-update" "macOS Software Update Status Report"
 # Pending updates. Normalize to PENDING_COUNT + one PENDING: line per label.
 # shellcheck disable=SC2016
 run --timeout 60 "Pending updates (softwareupdate -l)" \
-  bash -c '
+  /bin/bash -c '
     out=$(softwareupdate -l 2>&1 || true)
     labels=$(printf "%s\n" "$out" | sed -nE "s/^[[:space:]]*\* Label: //p" || true)
     if [[ -z "$labels" ]]; then
@@ -140,7 +140,7 @@ run --timeout 60 "Pending updates (softwareupdate -l)" \
 # Auto-update settings and check history.
 # shellcheck disable=SC2016
 run "Automatic update settings and history" \
-  bash -c '
+  /bin/bash -c '
     # A missing key is "not_set" (macOS applies its default) only when the
     # preferences themselves read: a file that is not there has no keys, one
     # that cannot be read leaves every setting unknown.
@@ -181,7 +181,7 @@ run "Automatic update settings and history" \
 # the Info.plist mtime is only the fallback.
 # shellcheck disable=SC2016
 run "XProtect definition freshness" \
-  bash -c '
+  /bin/bash -c '
     xb=/Library/Apple/System/Library/CoreServices/XProtect.bundle
     xv=$(xprotect version 2>/dev/null || true)
     inst=$(printf "%s\n" "$xv" | grep -oE "Installed: [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} [+-][0-9]{4}" | head -1 | cut -d" " -f2- || true)
@@ -208,7 +208,7 @@ run "XProtect definition freshness" \
 
 # Active and legacy XProtect copies: see XPROTECT_VERSIONS_CMD in lib-common.sh.
 run "XProtect definition versions (active and legacy copies)" \
-  bash -c "$XPROTECT_VERSIONS_CMD"
+  /bin/bash -c "$XPROTECT_VERSIONS_CMD"
 
 collect_jobs
 finish_report

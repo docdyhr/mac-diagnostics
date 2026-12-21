@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -70,7 +70,7 @@ valid_host() {
   [[ "$1" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,252})$ ]]
 }
 
-# --- Active probes (run in a child process: bash mac-mail.sh --probe-host H)
+# --- Active probes (run in a child process: /bin/bash mac-mail.sh --probe-host H)
 
 probe_tcp() {
   local host="$1" port="$2" err rc=0 st
@@ -994,12 +994,12 @@ append_job_section "Network filters (Little Snitch, LuLu, VPN, proxy, system ext
 # --- Active probes ---
 if [[ "$PROBE" -eq 1 ]] && ((${#HOSTS[@]} > 0)); then
   SELF="$SCRIPT_DIR/$(basename "$0")"
-  run --timeout 15 "Control probe: TCP ${CONTROL_HOST}:${CONTROL_PORT}" bash "$SELF" --probe-control
+  run --timeout 15 "Control probe: TCP ${CONTROL_HOST}:${CONTROL_PORT}" /bin/bash "$SELF" --probe-control
   _n=0
   for _h in "${HOSTS[@]}"; do
     _n=$((_n + 1))
     if (( _n > MAX_HOSTS )); then break; fi
-    run --timeout 30 "Active probes: $_h (TCP 993/143/587/465/443, TLS, DNS)" bash "$SELF" --probe-host "$_h"
+    run --timeout 30 "Active probes: $_h (TCP 993/143/587/465/443, TLS, DNS)" /bin/bash "$SELF" --probe-host "$_h"
   done
 fi
 

@@ -50,7 +50,7 @@ def _fixture_findings(script: str, text: str, tmp_path: Path) -> list:
     fixture = tmp_path / f"{script}.fixture.txt"
     fixture.write_text(text, encoding="utf-8")
     res = subprocess.run(
-        ["bash", str(SCRIPTS_DIR / script), "--stdout"],
+        ["/bin/bash", str(SCRIPTS_DIR / script), "--stdout"],
         env={**os.environ, "MAC_DIAG_FINDINGS_FIXTURE": str(fixture)},
         capture_output=True,
         text=True,
@@ -517,7 +517,7 @@ def _backup_env(tmp_path: Path, tmutil: str, prefs: bool = False):
 
 def _run_backup(env: dict, *args: str):
     return subprocess.run(
-        ["bash", str(SCRIPTS_DIR / "mac-backup.sh"), "--stdout", *args],
+        ["/bin/bash", str(SCRIPTS_DIR / "mac-backup.sh"), "--stdout", *args],
         env=env,
         capture_output=True,
         text=True,
@@ -894,7 +894,7 @@ def test_storage_run_sizes_the_home_folder_and_leaves_protected_folders(tmp_path
         "STORAGE_DU_BUDGET_SECS": "4",
     }
     res = subprocess.run(
-        ["bash", str(SCRIPTS_DIR / "mac-storage.sh"), "--stdout"],
+        ["/bin/bash", str(SCRIPTS_DIR / "mac-storage.sh"), "--stdout"],
         env=env,
         capture_output=True,
         text=True,
@@ -1089,7 +1089,7 @@ class McpWorld:
             "MAC_DIAG_CLAUDE_LOG_DIR": str(self.logs),
         }
         return subprocess.run(
-            ["bash", str(SCRIPTS_DIR / "mac-mcp-servers.sh"), "--stdout"],
+            ["/bin/bash", str(SCRIPTS_DIR / "mac-mcp-servers.sh"), "--stdout"],
             env=env,
             capture_output=True,
             text=True,
@@ -2039,7 +2039,7 @@ def test_mcp_audit_parser_failure_marker_starts_its_own_line(mcp_world, tmp_path
     stub.write_text("#!/bin/sh\ncat >/dev/null\nprintf 'half a line'\nexit 3\n")
     stub.chmod(0o755)
     res = subprocess.run(
-        ["bash", str(SCRIPTS_DIR / "mac-mcp-servers.sh"), "--stdout"],
+        ["/bin/bash", str(SCRIPTS_DIR / "mac-mcp-servers.sh"), "--stdout"],
         env={
             **os.environ,
             "HOME": str(mcp_world.home),

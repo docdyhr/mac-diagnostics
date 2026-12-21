@@ -19,7 +19,7 @@ def _run_fixture(script_name: str, fixture_text: str, tmp_path: Path) -> list[di
     env = os.environ.copy()
     env["MAC_DIAG_FINDINGS_FIXTURE"] = str(fixture)
     res = subprocess.run(
-        ["bash", str(SCRIPTS_DIR / script_name), "--stdout"],
+        ["/bin/bash", str(SCRIPTS_DIR / script_name), "--stdout"],
         env=env,
         capture_output=True,
         text=True,
@@ -296,7 +296,7 @@ class TestLibAssess:
             env = os.environ.copy()
             env["MAC_DIAG_LAUNCH_DIRS"] = f"user:{user_dir};daemon:{daemon_dir}"
             res = subprocess.run(
-                ["bash", str(SCRIPTS_DIR / "lib-assess.sh")],
+                ["/bin/bash", str(SCRIPTS_DIR / "lib-assess.sh")],
                 env=env,
                 capture_output=True,
                 text=True,
@@ -327,7 +327,7 @@ def test_stdout_mode_leaves_zero_temp_dirs_and_omits_cli_interpretation(tmp_path
     env["TMPDIR"] = str(isolated_tmp)
 
     res = subprocess.run(
-        ["bash", str(SCRIPTS_DIR / "mac-backup.sh"), "--stdout"],
+        ["/bin/bash", str(SCRIPTS_DIR / "mac-backup.sh"), "--stdout"],
         env=env,
         capture_output=True,
         text=True,
@@ -345,7 +345,7 @@ def test_stdout_mode_leaves_zero_temp_dirs_and_omits_cli_interpretation(tmp_path
     # Interactive CLI --out mode (no --stdout) keeps Suggested interpretation.
     cli_out = tmp_path / "cli_out"
     subprocess.run(
-        ["bash", str(SCRIPTS_DIR / "mac-backup.sh"), "--out", str(cli_out)],
+        ["/bin/bash", str(SCRIPTS_DIR / "mac-backup.sh"), "--out", str(cli_out)],
         env=env,
         capture_output=True,
         text=True,

@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # lib-common.sh — shared report scaffolding, temp-dir cleanup, portable
 # timeouts, concurrent job runner, and fixture-test hook for mac-*.sh scripts.
 #
@@ -102,7 +102,7 @@ run_with_timeout() {
     gtimeout "$secs" "$@"
   else
     # The child gets its own process group so the alarm kills grandchildren
-    # too (e.g. `log show` under `bash -c`), and a signal death returns
+    # too (e.g. `log show` under `/bin/bash -c`), and a signal death returns
     # 128+sig like timeout(1) instead of 0.
     /usr/bin/perl -e '
       my $t = shift;
@@ -176,10 +176,10 @@ command_summary() {
 }
 
 # Echo a command into the report with EVERY line prefixed "$ " — multi-line
-# `bash -c '...'` scripts included — so findings_view can drop all of it.
+# `/bin/bash -c '...'` scripts included — so findings_view can drop all of it.
 #
 # In --stdout mode (the MCP server) only the one-line command_summary is
-# shown: the full `bash -c` body was most of a report, cost tokens on every
+# shown: the full `/bin/bash -c` body was most of a report, cost tokens on every
 # call, and ended with the local scripts path. MAC_DIAG_FULL_COMMANDS=1 puts
 # the full text back for debugging; Desktop and --out CLI reports always
 # carry it.
@@ -296,7 +296,7 @@ KEEP_AWAKE_PS_CMD='ps -axo pid=,%cpu=,%mem=,comm= 2>/dev/null | grep -Ei "docker
 # Loaded launchd services whose label is not com.apple.* (running or not;
 # a "-" PID means loaded but idle). The list is captured first so that a
 # failed `launchctl list` exits non-zero: piped straight into awk it read as
-# "no third-party services". Run it as `bash -c`, or inside `$( ... )`.
+# "no third-party services". Run it as `/bin/bash -c`, or inside `$( ... )`.
 # shellcheck disable=SC2016,SC2034  # used by the sourcing scripts
 NON_APPLE_LAUNCHCTL_CMD='ll=$(launchctl list 2>/dev/null) || exit 1; printf "%s\n" "$ll" | awk "NR > 1 && \$3 !~ /(^|\\.)com\\.apple\\./" | sort -k3'
 

@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -98,10 +98,10 @@ init_report "mac-quick-health" "macOS Quick Health Check"
 run --timeout 15 "System uptime" uptime
 
 run --timeout 15 "CPU / memory / network / disk summary" \
-  bash -c "top -l 1 -s 0 | grep -E 'CPU usage:|PhysMem:|Networks:|Disks:'"
+  /bin/bash -c "top -l 1 -s 0 | grep -E 'CPU usage:|PhysMem:|Networks:|Disks:'"
 
 run --timeout 15 "Top 10 processes by CPU" \
-  bash -c "ps -arcwwwxo 'pid %cpu %mem comm' 2>/dev/null | head -11"
+  /bin/bash -c "ps -arcwwwxo 'pid %cpu %mem comm' 2>/dev/null | head -11"
 
 run --timeout 15 "Memory pressure" memory_pressure
 
@@ -110,20 +110,20 @@ run --timeout 15 "Swap usage" sysctl vm.swapusage
 BOOT_VOL=$(boot_data_volume)
 BOOT_PCT=$(boot_disk_pct)
 run --timeout 15 "Disk free space" \
-  bash -c "df -H '$BOOT_VOL'; echo 'BOOT_DISK_PCT: $BOOT_PCT'; if [ '$BOOT_PCT' = unknown ]; then echo 'CHECK_STATE: unknown boot data volume usage could not be read'; fi"
+  /bin/bash -c "df -H '$BOOT_VOL'; echo 'BOOT_DISK_PCT: $BOOT_PCT'; if [ '$BOOT_PCT' = unknown ]; then echo 'CHECK_STATE: unknown boot data volume usage could not be read'; fi"
 
 run --timeout 15 "Sleep blockers (pmset assertions)" pmset -g assertions
 
 run --timeout 15 "Battery status" pmset -g batt
 
 run --timeout 15 "Network connectivity (ping 1.1.1.1)" \
-  bash -c "if ping -c 2 -W 3000 1.1.1.1 2>/dev/null; then echo 'NETWORK_PING: OK'; else echo 'NETWORK_PING: UNREACHABLE'; fi"
+  /bin/bash -c "if ping -c 2 -W 3000 1.1.1.1 2>/dev/null; then echo 'NETWORK_PING: OK'; else echo 'NETWORK_PING: UNREACHABLE'; fi"
 
 # Modern macOS writes .ips crash/panic files alongside legacy .crash/.panic;
 # -mtime -1 scopes strictly to the last 24 hours.
 # shellcheck disable=SC2016
 run --timeout 15 "Recent crash reports (count, last 24h files)" \
-  bash -c '
+  /bin/bash -c '
     u=$(find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 1 -type f \( -name "*.ips" -o -name "*.crash" \) ! -name "JetsamEvent-*" ! -name "ExcUserFault_*" -mtime -1 2>/dev/null | wc -l | tr -d " ")
     s=$(find /Library/Logs/DiagnosticReports -maxdepth 1 -type f \( -name "*.panic" -o -name "*.crash" -o -name "Kernel-*.ips" -o -name "panic-*.ips" \) -mtime -1 2>/dev/null | wc -l | tr -d " ")
     total=$(( ${u:-0} + ${s:-0} ))
@@ -131,9 +131,9 @@ run --timeout 15 "Recent crash reports (count, last 24h files)" \
   '
 
 run --timeout 15 "Non-Apple launch services (count)" \
-  bash -c "list=\$( $NON_APPLE_LAUNCHCTL_CMD ) || exit 1; count=\$(printf '%s\n' \"\$list\" | grep -c . || true); echo \"\$count third-party launch services loaded (running or not)\""
+  /bin/bash -c "list=\$( $NON_APPLE_LAUNCHCTL_CMD ) || exit 1; count=\$(printf '%s\n' \"\$list\" | grep -c . || true); echo \"\$count third-party launch services loaded (running or not)\""
 
-run --timeout 15 "Thermal state" bash -c "$THERMAL_STATE_CMD"
+run --timeout 15 "Thermal state" /bin/bash -c "$THERMAL_STATE_CMD"
 
 collect_jobs
 finish_report
