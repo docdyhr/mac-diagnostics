@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -367,8 +367,9 @@ Suggested interpretation
       potential MITM and disconnect.
 6. ARP table or listening ports "could not be read":
    -> Seen on macOS 27.3 when an ancestor process of this script is an
-      ad-hoc-signed program (a Homebrew bash first on PATH, or a terminal or
-      agent started by one): macOS then lists no ARP entry and no TCP socket.
+      ad-hoc-signed program (a uv or Homebrew Python running the MCP server,
+      Homebrew's bash when it starts this script, or a terminal or agent
+      started by one): macOS then lists no ARP entry and no TCP socket.
       It says nothing about the network. From a shell with no such ancestor,
       try: PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/bash <this script>
 
@@ -381,21 +382,21 @@ init_report "mac-network" "macOS Network Diagnostic Report"
 run --timeout 15 "Network services list" networksetup -listallnetworkservices
 
 run --timeout 15 "Network interfaces (ifconfig summary)" \
-  bash -c "ifconfig | grep -E '^[a-z]|inet |status:|media:'"
+  /bin/bash -c "ifconfig | grep -E '^[a-z]|inet |status:|media:'"
 
 # shellcheck disable=SC2016
 run --timeout 15 "Active interface details" \
-  bash -c 'networksetup -listallnetworkservices 2>/dev/null | tail -n +2 | while read -r svc; do svc="${svc#\*}"; info=$(networksetup -getinfo "$svc" 2>/dev/null || true); echo "--- $svc ---"; echo "$info" | head -12; echo; done'
+  /bin/bash -c 'networksetup -listallnetworkservices 2>/dev/null | tail -n +2 | while read -r svc; do svc="${svc#\*}"; info=$(networksetup -getinfo "$svc" 2>/dev/null || true); echo "--- $svc ---"; echo "$info" | head -12; echo; done'
 
 run --timeout 15 "Routing table" netstat -rn
 
 run --timeout 15 "Network information (scutil --nwi)" \
-  bash -c "scutil --nwi 2>/dev/null || echo 'scutil nwi not available'"
+  /bin/bash -c "scutil --nwi 2>/dev/null || echo 'scutil nwi not available'"
 
 # Keep local interface, link, and IP evidence separate from reachability.
 # shellcheck disable=SC2016
 run --timeout 15 "Layered connectivity: default interface, link and IP" \
-  bash -c '
+  /bin/bash -c '
     # shellcheck source=mac_diagnostics_mcp/scripts/lib-network.sh
     source "$1/lib-network.sh" || exit 1
     network_default_route
@@ -424,7 +425,7 @@ run --timeout 15 "DNS configuration (scutil --dns)" scutil --dns
 
 # shellcheck disable=SC2016
 run --timeout 15 "DNS answers: default resolver vs 1.1.1.1 vs macOS stack" \
-  bash -c '
+  /bin/bash -c '
     a=$(dig +short +time=3 +tries=1 apple.com A 2>/dev/null | grep -E "^[0-9.]+$" | sort | tr "\n" " ")
     b=$(dig +short +time=3 +tries=1 apple.com A @1.1.1.1 2>/dev/null | grep -E "^[0-9.]+$" | sort | tr "\n" " ")
     s=$(dscacheutil -q host -a name apple.com 2>/dev/null | awk "/^ip_address:/ {print \$2}" | sort | tr "\n" " ")
@@ -439,7 +440,7 @@ run --timeout 15 "DNS answers: default resolver vs 1.1.1.1 vs macOS stack" \
 # secondary DHCP resolvers and scoped VPN/Tailscale resolvers don't false-warn.
 # shellcheck disable=SC2016
 run --timeout 15 "DNS config sources (manual / DHCP / effective)" \
-  bash -c '
+  /bin/bash -c '
     # shellcheck source=mac_diagnostics_mcp/scripts/lib-network.sh
     source "$1/lib-network.sh" || exit 1
     # The same reading of the default route as the other jobs (IPv4, then
@@ -514,7 +515,7 @@ run --timeout 15 "DNS config sources (manual / DHCP / effective)" \
 
 # shellcheck disable=SC2016
 run --timeout 15 "/etc/hosts non-default entries" \
-  bash -c '
+  /bin/bash -c '
     custom=$(grep -vE "^\s*(#|$)" /etc/hosts 2>/dev/null \
       | grep -vE "^\s*(127\.0\.0\.1[[:space:]]+localhost|255\.255\.255\.255[[:space:]]+broadcasthost|::1[[:space:]]+localhost|fe80::1%lo0[[:space:]]+localhost)" \
       | head -20 || true)
@@ -527,7 +528,7 @@ run --timeout 15 "/etc/hosts non-default entries" \
 
 # shellcheck disable=SC2016
 run --timeout 15 "Effective proxy configuration (scutil --proxy)" \
-  bash -c '
+  /bin/bash -c '
     # scutil prints the proxy dictionary, or "No proxy configuration
     # available" (exit 0) when it could not get one. Only a dictionary is an
     # answer; without proxy keys in it, the answer is "no proxy".
@@ -543,7 +544,7 @@ run --timeout 15 "Effective proxy configuration (scutil --proxy)" \
 
 # shellcheck disable=SC2016
 run --timeout 15 "Configuration profiles" \
-  bash -c '
+  /bin/bash -c '
     out=$(profiles list 2>&1 || true)
     n=$(echo "$out" | grep -c "profileIdentifier" || true)
     echo "PROFILES_COUNT: $n"
@@ -552,7 +553,7 @@ run --timeout 15 "Configuration profiles" \
 
 # shellcheck disable=SC2016
 run --timeout 15 "ARP table: gateway identity and duplicate MACs" \
-  bash -c '
+  /bin/bash -c '
     # shellcheck source=mac_diagnostics_mcp/scripts/lib-network.sh
     source "$1/lib-network.sh" || exit 1
     network_default_route
@@ -659,7 +660,7 @@ run --timeout 15 "ARP table: gateway identity and duplicate MACs" \
 
 # shellcheck disable=SC2016
 run --timeout 15 "System extensions" \
-  bash -c '
+  /bin/bash -c '
     n=$(systemextensionsctl list 2>/dev/null | grep -cE "^\*" || true)
     echo "SYSEXT_ACTIVE: $n"
     systemextensionsctl list 2>/dev/null | grep -E "^\*" | head -10 | sed "s/^/SYSEXT: /" || true
@@ -669,7 +670,7 @@ run --timeout 15 "System extensions" \
 # markers. A nonzero exit without a valid summary remains unknown.
 # shellcheck disable=SC2016
 run --timeout 15 "Connectivity: ping 1.1.1.1 (4 packets)" \
-  bash -c '
+  /bin/bash -c '
     # shellcheck source=mac_diagnostics_mcp/scripts/lib-network.sh
     source "$1/lib-network.sh" || exit 1
     rc=0
@@ -684,7 +685,7 @@ run --timeout 15 "Connectivity: ping 1.1.1.1 (4 packets)" \
 
 # shellcheck disable=SC2016
 run --timeout 15 "Connectivity: ping 8.8.8.8 (4 packets)" \
-  bash -c '
+  /bin/bash -c '
     # shellcheck source=mac_diagnostics_mcp/scripts/lib-network.sh
     source "$1/lib-network.sh" || exit 1
     rc=0
@@ -702,7 +703,7 @@ run --timeout 15 "Connectivity: ping 8.8.8.8 (4 packets)" \
 # zero so a refused connection remains reportable evidence rather than a lost job.
 # shellcheck disable=SC2016
 run --timeout 15 "TCP connectivity: apple.com 443" \
-  bash -c '
+  /bin/bash -c '
     # shellcheck source=mac_diagnostics_mcp/scripts/lib-network.sh
     source "$1/lib-network.sh" || exit 1
     rc=0
@@ -718,7 +719,7 @@ run --timeout 15 "DNS resolution: nslookup apple.com via 1.1.1.1" \
 
 # shellcheck disable=SC2016
 run --timeout 15 "Wi-Fi interface summary" \
-  bash -c '
+  /bin/bash -c '
     dev=$(networksetup -listallhardwareports 2>/dev/null | awk "/Hardware Port: Wi-Fi/{getline; print \$2; exit}")
     if [[ -n "$dev" ]]; then
       out=$(ipconfig getsummary "$dev" 2>/dev/null | head -35 || true)
@@ -730,11 +731,11 @@ run --timeout 15 "Wi-Fi interface summary" \
   '
 
 run --timeout 15 "Active ESTABLISHED connections (with owning process)" \
-  bash -c "out=\$(lsof -nP -iTCP -sTCP:ESTABLISHED 2>/dev/null | head -40); if [[ -n \"\$out\" ]]; then echo \"\$out\"; else netstat -an | grep -i established | head -30; fi"
+  /bin/bash -c "out=\$(lsof -nP -iTCP -sTCP:ESTABLISHED 2>/dev/null | head -40); if [[ -n \"\$out\" ]]; then echo \"\$out\"; else netstat -an | grep -i established | head -30; fi"
 
 # shellcheck disable=SC2016
 run --timeout 15 "User processes with port-53 (DNS) sockets" \
-  bash -c '
+  /bin/bash -c '
     # This script runs its own nslookup/dig probes concurrently; their client
     # sockets (and the system resolver) are not a bypass, so exclude them.
     procs=$(lsof -nP -iUDP:53 -iTCP:53 2>/dev/null | awk "NR>1 {print \$1}" | grep -vxE "nslookup|dig|host|mDNSResp.*|lsof" | sort -u | head -10 || true)
@@ -753,7 +754,7 @@ run --timeout 15 "User processes with port-53 (DNS) sockets" \
 # is shown instead. A Mac with no TCP socket at all gets an unknown check.
 # shellcheck disable=SC2016
 run --timeout 15 "Listening ports" \
-  bash -c '
+  /bin/bash -c '
     rc=0
     out=$(netstat -an 2>/dev/null) || rc=$?
     tcp_rows=$(printf "%s\n" "$out" | grep -cE "^tcp" || true)
@@ -788,7 +789,7 @@ run --timeout 15 "Listening ports" \
 # HTTP response. curl's HTTP 000 on failure is not an HTTP server response.
 # shellcheck disable=SC2016
 run --timeout 15 "HTTPS latency and result (apple.com)" \
-  bash -c '
+  /bin/bash -c '
     # shellcheck source=mac_diagnostics_mcp/scripts/lib-network.sh
     source "$1/lib-network.sh" || exit 1
     rc=0

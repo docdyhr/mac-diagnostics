@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -91,11 +91,11 @@ check_findings_fixture
 init_report "mac-node-packages" "macOS Node.js / Bun Package Audit Report"
 
 run --timeout 15 "Active node binary and version" \
-  bash -c "if command -v node >/dev/null 2>&1; then command -v node; node --version 2>/dev/null; echo 'NODE_FOUND: yes'; else echo 'node not found on PATH'; echo 'NODE_FOUND: no'; fi"
+  /bin/bash -c "if command -v node >/dev/null 2>&1; then command -v node; node --version 2>/dev/null; echo 'NODE_FOUND: yes'; else echo 'node not found on PATH'; echo 'NODE_FOUND: no'; fi"
 
 # shellcheck disable=SC2016
 run --timeout 15 "All Node.js installations found on PATH" \
-  bash -c '
+  /bin/bash -c '
     while IFS= read -r bin; do
       [[ -z "$bin" ]] && continue
       version=$("$bin" --version 2>/dev/null || echo "(version failed)")
@@ -120,7 +120,7 @@ run --timeout 15 "All Node.js installations found on PATH" \
 
 # shellcheck disable=SC2016
 run --timeout 10 "Node version manager detection" \
-  bash -c '
+  /bin/bash -c '
     brew_prefix="$1"
     echo "nvm      : $([ -d "$HOME/.nvm" ] && echo "installed (~/.nvm)" || echo "not found")"
     echo "fnm      : $([ -d "$HOME/.fnm" ] && echo "installed (~/.fnm)" || echo "not found")"
@@ -132,7 +132,7 @@ run --timeout 10 "Node version manager detection" \
 
 # shellcheck disable=SC2016
 run --timeout 15 "Active npm: version and prefix" \
-  bash -c '
+  /bin/bash -c '
     brew_prefix="$1"
     echo "\$ npm --version"
     npm --version 2>&1 || echo "(npm not found)"
@@ -150,7 +150,7 @@ run --timeout 15 "Active npm: version and prefix" \
 
 # shellcheck disable=SC2016
 run --timeout 45 "Homebrew npm global packages ($BREW_PREFIX prefix)" \
-  bash -c '
+  /bin/bash -c '
     brew_prefix="$1"
     if [[ ! -x "$brew_prefix/bin/npm" ]]; then
       echo "Homebrew npm not found at $brew_prefix/bin/npm"
@@ -162,7 +162,7 @@ run --timeout 45 "Homebrew npm global packages ($BREW_PREFIX prefix)" \
 
 # shellcheck disable=SC2016
 run --timeout 45 "Homebrew npm outdated packages" \
-  bash -c '
+  /bin/bash -c '
     source "$1/lib-common.sh"
     brew_prefix="$2"
     if [[ ! -x "$brew_prefix/bin/npm" ]]; then
@@ -175,7 +175,7 @@ run --timeout 45 "Homebrew npm outdated packages" \
 
 # shellcheck disable=SC2016
 run --timeout 30 "Claude Code internal npm (Hermes — informational only)" \
-  bash -c '
+  /bin/bash -c '
     echo "This Node.js installation is managed by Claude Code. Do not modify it."
     echo
     hermes_npm="$HOME/.hermes/node/bin/npm"
@@ -192,7 +192,7 @@ run --timeout 30 "Claude Code internal npm (Hermes — informational only)" \
 
 # shellcheck disable=SC2016
 run --timeout 15 "Bun: version and global tools" \
-  bash -c '
+  /bin/bash -c '
     bun_bin=$(command -v bun 2>/dev/null || true)
     if [[ -z "$bun_bin" ]]; then
       echo "bun not found on PATH"
@@ -219,7 +219,7 @@ run --timeout 15 "Bun: version and global tools" \
 
 # shellcheck disable=SC2016
 run --timeout 20 "uv / uvx: Python tool runner" \
-  bash -c '
+  /bin/bash -c '
     uv_bin=$(command -v uv 2>/dev/null || true)
     if [[ -z "$uv_bin" ]]; then
       echo "uv not found on PATH"

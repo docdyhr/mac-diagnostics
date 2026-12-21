@@ -330,7 +330,7 @@ publishing, no tokens).
   GitHub's `macos-latest`; older releases are expected to work but are
   not tested. Newer tools are used when present (`xprotect version` on
   macOS 15+) with a fallback otherwise.
-- Bash (system `/bin/bash` 3.2+ works out of the box; timeouts use `/usr/bin/timeout` when present, else `timeout` or `gtimeout` on `PATH`, else `/usr/bin/perl`)
+- Bash: the system `/bin/bash` (3.2). The scripts and every shell they start run under it, never a `bash` found on `PATH` (timeouts use `/usr/bin/timeout` when present, else `timeout` or `gtimeout` on `PATH`, else `/usr/bin/perl`)
 - Standard macOS tools: `pmset`, `log`, `launchctl`, `system_profiler`, `ioreg`, `notifyutil`; `osascript` only for `--login-items`
 - `python3` (Command Line Tools or Homebrew) for parsing MCP client configs in `mac-mcp-servers.sh`; without it the script reports the gap instead of failing
 - Python ≥ 3.11 and `fastmcp>=3.4.10,<5` — MCP server only
@@ -349,7 +349,10 @@ the `netstat` fallback of the established-connections section of
 where this was found (macOS 27.3), the ARP table and the listening ports were
 read when no ad-hoc-signed program was among the scripts' ancestors: from a
 shell started by Apple's or developer-signed programs, as
-`PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/bash mac_diagnostics_mcp/scripts/mac-network.sh --stdout`.
+`mac_diagnostics_mcp/scripts/mac-network.sh --stdout` or
+`/bin/bash mac_diagnostics_mcp/scripts/mac-network.sh --stdout`, even with
+Homebrew's bash first on `PATH`. Started as `/opt/homebrew/bin/bash <script>`,
+Homebrew's bash is that ancestor and the same values are `unknown`.
 
 ## Privacy note
 

@@ -20,7 +20,8 @@ repos:
         name: bash -n (syntax check)
         language: system
         types: [shell]
-        entry: bash -n
+        # The scripts run under /bin/bash (3.2) only: check its syntax.
+        entry: /bin/bash -n
         pass_filenames: true
       - id: shellcheck
         name: shellcheck (bash lint)

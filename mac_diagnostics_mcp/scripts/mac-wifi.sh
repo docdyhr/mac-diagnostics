@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -104,7 +104,7 @@ init_report "mac-wifi" "macOS Wi-Fi Quality Report"
 # the prose report section.
 # shellcheck disable=SC2016
 run --timeout 45 "Wi-Fi link state and AirPort detail" \
-  bash -c '
+  /bin/bash -c '
     # "No Wi-Fi port in the list" is an answer only when there is a list.
     ports_rc=0
     ports=$(networksetup -listallhardwareports 2>/dev/null) || ports_rc=$?

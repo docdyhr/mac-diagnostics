@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -95,7 +95,7 @@ init_report "mac-disk-health" "macOS Disk Health Diagnostic Report"
 BOOT_VOL=$(boot_data_volume)
 BOOT_PCT=$(boot_disk_pct)
 run "Disk free space (human-readable)" \
-  bash -c "df -h; echo; echo 'BOOT_DATA_VOLUME: $BOOT_VOL'; echo 'BOOT_DISK_PCT: $BOOT_PCT'; if [ '$BOOT_PCT' = unknown ]; then echo 'CHECK_STATE: unknown boot data volume usage could not be read'; fi"
+  /bin/bash -c "df -h; echo; echo 'BOOT_DATA_VOLUME: $BOOT_VOL'; echo 'BOOT_DISK_PCT: $BOOT_PCT'; if [ '$BOOT_PCT' = unknown ]; then echo 'CHECK_STATE: unknown boot data volume usage could not be read'; fi"
 
 run "Disk listing" diskutil list
 
@@ -103,7 +103,7 @@ run "Boot volume info" diskutil info /
 
 # shellcheck disable=SC2016
 run "SMART status for all physical disks" \
-  bash -c 'diskutil list | grep -E "^/dev/disk[0-9]+[[:space:]]" | awk "{print \$1}" | while read -r disk; do echo "--- $disk ---"; diskutil info "$disk" | grep -Ei "SMART Status|Device Identifier|Device Node|Media Name|Protocol|Total Size"; echo; done'
+  /bin/bash -c 'diskutil list | grep -E "^/dev/disk[0-9]+[[:space:]]" | awk "{print \$1}" | while read -r disk; do echo "--- $disk ---"; diskutil info "$disk" | grep -Ei "SMART Status|Device Identifier|Device Node|Media Name|Protocol|Total Size"; echo; done'
 
 run "NVMe / SSD storage details" \
   system_profiler SPNVMeDataType
@@ -122,7 +122,7 @@ run "Time Machine status" \
 # no-configuration answer from unreadable state.
 # shellcheck disable=SC2016
 run "Time Machine destinations" \
-  bash -c '
+  /bin/bash -c '
     # A destination listing counts only from a tmutil that succeeded. "No
     # destination" is tmutil answering, whatever it exits with (as in
     # backup_audit), but not when the words are a destination name on a
@@ -142,7 +142,7 @@ run "Time Machine destinations" \
 
 # shellcheck disable=SC2016
 run "Local Time Machine snapshots" \
-  bash -c '
+  /bin/bash -c '
     # A failed tmutil is not "no snapshots": the count stays unknown.
     rc=0
     out=$(tmutil listlocalsnapshots / 2>/dev/null) || rc=$?
@@ -160,7 +160,7 @@ run "Local Time Machine snapshots" \
 if [[ "$VERBOSE" -eq 1 ]]; then
   # shellcheck disable=SC2016
   run "Detailed info for all disk nodes" \
-    bash -c 'diskutil list | grep -E "^/dev/(disk|synthesized)" | awk "{print \$1}" | while read -r node; do echo "--- $node ---"; diskutil info "$node"; echo; done'
+    /bin/bash -c 'diskutil list | grep -E "^/dev/(disk|synthesized)" | awk "{print \$1}" | while read -r node; do echo "--- $node ---"; diskutil info "$node"; echo; done'
 fi
 
 collect_jobs

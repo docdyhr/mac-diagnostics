@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -202,7 +202,7 @@ BOOT_PCT=$(boot_disk_pct)
 # unreadable list is "unknown", never 0.
 # shellcheck disable=SC2016
 run "Overall usage" \
-  bash -c '
+  /bin/bash -c '
     # shellcheck source=mac_diagnostics_mcp/scripts/lib-common.sh
     source "$3/lib-common.sh"
     # shellcheck source=mac_diagnostics_mcp/scripts/lib-backup.sh
@@ -228,7 +228,7 @@ run "Overall usage" \
 # sized instead of taking the whole section with it.
 # shellcheck disable=SC2016
 run --timeout 80 "Directory sizes (du, bounded)" \
-  bash -c '
+  /bin/bash -c '
     # shellcheck source=mac_diagnostics_mcp/scripts/lib-common.sh
     source "$1/lib-common.sh"
     # shellcheck source=mac_diagnostics_mcp/scripts/lib-storage.sh

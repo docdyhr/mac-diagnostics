@@ -1,11 +1,11 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # lib-assess.sh — code-signing spot-check for third-party persistence items.
 #
 # Shared by mac-security.sh (always on) and mac-startup-items.sh (--assess).
 # Can be sourced (defines assess_persistence_items) or executed directly so
 # it works under `timeout` in a script's run() helper:
 #
-#   run "Persistence items: code-signing spot-check" bash "$LIB_DIR/lib-assess.sh"
+#   run "Persistence items: code-signing spot-check" /bin/bash "$LIB_DIR/lib-assess.sh"
 #
 # Prints one normalized line per item:
 #   ITEM_STATUS|<scope>:<plist name>|<target>|<status>

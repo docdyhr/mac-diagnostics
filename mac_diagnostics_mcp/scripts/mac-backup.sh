@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -260,7 +260,7 @@ TM_PREFS_DOMAIN="${MAC_DIAG_TM_PREFS_DOMAIN:-/Library/Preferences/com.apple.Time
 # "unknown"/"none" so findings degrade gracefully instead of lying.
 # shellcheck disable=SC2016
 collect_backup_job "Time Machine configuration and status" 20 "$JOBS_DIR/config.txt" \
-  bash -c '
+  /bin/bash -c '
     # shellcheck source=mac_diagnostics_mcp/scripts/lib-common.sh
     source "$1/lib-common.sh"
     # shellcheck source=mac_diagnostics_mcp/scripts/lib-backup.sh
@@ -328,7 +328,7 @@ collect_backup_job "Time Machine configuration and status" 20 "$JOBS_DIR/config.
 # Presence is deliberately not treated as proof of a configured backup.
 # shellcheck disable=SC2016
 run --timeout 15 "Third-party backup software presence" \
-  bash -c '
+  /bin/bash -c '
     count=0
     product_seen() { echo "BACKUP_PRODUCT: $1"; count=$((count + 1)); }
     [[ -d /Library/Backblaze.bzpkg || -d /Applications/Backblaze.app ]] && product_seen Backblaze
@@ -359,7 +359,7 @@ case "$BACKUP_DESTINATION_STATE" in
 esac
 # shellcheck disable=SC2016
 collect_backup_job "Latest backup" 20 "$JOBS_DIR/latest.txt" \
-  bash -c '
+  /bin/bash -c '
     # shellcheck source=mac_diagnostics_mcp/scripts/lib-backup.sh
     source "$1/lib-backup.sh"
     latest_rc=0
@@ -378,7 +378,7 @@ collect_backup_job "Latest backup" 20 "$JOBS_DIR/latest.txt" \
 
 # shellcheck disable=SC2016
 run "Local APFS snapshots" \
-  bash -c '
+  /bin/bash -c '
     # shellcheck source=mac_diagnostics_mcp/scripts/lib-backup.sh
     source "$1/lib-backup.sh"
     snapshots_rc=0
@@ -428,7 +428,7 @@ if (( failed_log_trigger )); then
   # state reach the report; log lines can contain paths, URLs, and credentials.
   # shellcheck disable=SC2016
   collect_backup_job "Time Machine failure events (backupd, last 24h)" 30 "$JOBS_DIR/failures.txt" \
-    bash -c '
+    /bin/bash -c '
       # shellcheck source=mac_diagnostics_mcp/scripts/lib-common.sh
       source "$1/lib-common.sh"
       # shellcheck source=mac_diagnostics_mcp/scripts/lib-backup.sh

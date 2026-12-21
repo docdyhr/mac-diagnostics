@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # lib-findings.sh — machine-readable findings for agent consumers.
 #
 # Force C locale so numbers, percentages, decimal separators, and dates format

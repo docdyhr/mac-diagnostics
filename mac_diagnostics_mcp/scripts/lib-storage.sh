@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # lib-storage.sh — bounded, parallel directory sizing for mac-storage.sh.
 #
 # One slow directory must not cost the others their result, and the whole
@@ -67,7 +67,7 @@ storage_du_one() {
 storage_du_pool() {
   local scripts="$1" per_dir="$2" deadline="$3"
   # shellcheck disable=SC2016  # expanded by the worker shell, not this one
-  xargs -0 -n 1 -P "$STORAGE_DU_WORKERS" bash -c '
+  xargs -0 -n 1 -P "$STORAGE_DU_WORKERS" /bin/bash -c '
     source "$1/lib-common.sh"
     source "$1/lib-storage.sh"
     storage_du_one "$4" "$2" "$3"
@@ -396,7 +396,7 @@ storage_du_report() {
   # size would be lost with it. This way they are reported and the stuck
   # directory is "not sized".
   # shellcheck disable=SC2016  # expanded by the inner shell, not this one
-  run_with_timeout "$(( budget + grace ))" bash -c '
+  run_with_timeout "$(( budget + grace ))" /bin/bash -c '
     source "$1/lib-common.sh"
     source "$1/lib-storage.sh"
     storage_du_pool "$1" "$2" "$3" < "$4"

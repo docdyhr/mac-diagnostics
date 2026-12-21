@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -97,20 +97,20 @@ THERM_RAW="$JOBS_DIR/therm.raw"
 _p1=$!
 ( run_with_timeout 5 sysctl vm.swapusage >"$SWAP_RAW" 2>&1 || true ) &
 _p2=$!
-( run_with_timeout 8 bash -c "$THERMAL_STATE_CMD" >"$THERM_RAW" 2>&1 || true ) &
+( run_with_timeout 8 /bin/bash -c "$THERMAL_STATE_CMD" >"$THERM_RAW" 2>&1 || true ) &
 _p3=$!
 wait "$_p1" "$_p2" "$_p3" 2>/dev/null || true
 
 # shellcheck disable=SC2016
 run "Hardware: CPU and memory" \
-  bash -c 'sysctl -n hw.model; echo; sysctl hw.physicalcpu hw.logicalcpu; sysctl hw.memsize | awk "{printf \"Physical RAM: %.1f GB\n\", \$2/1073741824}"'
+  /bin/bash -c 'sysctl -n hw.model; echo; sysctl hw.physicalcpu hw.logicalcpu; sysctl hw.memsize | awk "{printf \"Physical RAM: %.1f GB\n\", \$2/1073741824}"'
 
 run "CPU usage snapshot (3 samples, top 20 processes)" \
-  bash -c "top -l 3 -s 1 -o cpu -n 20 2>/dev/null | tail -80"
+  /bin/bash -c "top -l 3 -s 1 -o cpu -n 20 2>/dev/null | tail -80"
 
 # shellcheck disable=SC2016
 run "Top 20 processes by CPU right now" \
-  bash -c '
+  /bin/bash -c '
     out=$(ps -arcwwwxo "pid %cpu %mem comm" 2>/dev/null | head -21 || true)
     echo "$out"
     top_row=$(echo "$out" | awk "NR==2 {pct=\$2; sub(/\\..*/, \"\", pct); \$1=\$2=\$3=\"\"; sub(/^ +/, \"\"); print pct, \$0}")
@@ -118,7 +118,7 @@ run "Top 20 processes by CPU right now" \
   '
 
 run "Top 20 processes by memory right now" \
-  bash -c "ps -amcwwwxo 'pid %mem rss comm' 2>/dev/null | head -21"
+  /bin/bash -c "ps -amcwwwxo 'pid %mem rss comm' 2>/dev/null | head -21"
 
 append_job_section "Memory pressure status" "memory_pressure" "$MEMP_RAW"
 run "Virtual memory statistics" vm_stat

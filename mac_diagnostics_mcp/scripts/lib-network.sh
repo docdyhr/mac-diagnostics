@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # lib-network.sh — normalize raw network-probe output into stable markers.
 # Keep transport exit status separate from parsed evidence: a timeout is not
 # proof of 100% packet loss, and curl's HTTP 000 is not an HTTP response.
