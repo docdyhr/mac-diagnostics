@@ -397,6 +397,34 @@ def test_disk_unreadable_usage_is_an_unknown_check(tmp_path):
 
 # --- investigate_network ------------------------------------------------------
 
+
+def _by_first_arg(answers: dict[str, str], fallback: str | None = None) -> str:
+    """A stub that prints answers[$1] and exits 0; for any other first
+    argument it prints `fallback`, or nothing when there is none."""
+    lines = ["#!/bin/sh", 'case "$1" in']
+    for arg, text in answers.items():
+        lines += [f"  {arg})", "    cat <<'STUB_EOF'", text, "STUB_EOF", "    ;;"]
+    if fallback is not None:
+        lines += ["  *)", "    cat <<'STUB_EOF'", fallback, "STUB_EOF", "    ;;"]
+    lines += ["esac", "exit 0", ""]
+    return "\n".join(lines)
+
+
+SERVICE_ORDER = (
+    "An asterisk (*) denotes that a network service is disabled.\n"
+    "(1) Wi-Fi\n(Hardware Port: Wi-Fi, Device: en0)\n\n"
+    "(2) Thunderbolt Bridge\n(Hardware Port: Thunderbolt Bridge, Device: bridge0)"
+)
+PROXY_NONE = "<dictionary> {\n  HTTPEnable : 0\n  HTTPSEnable : 0\n}"
+# `scutil --dns`, shape from macOS 27.3: the default resolver lists the
+# router's IPv4 address only (see the DNS-sources tests for IPv6).
+SCUTIL_DNS_ROUTER = (
+    "DNS configuration\n\nresolver #1\n  nameserver[0] : 192.0.2.1\n"
+    "  if_index : 4 (en0)\n\nDNS configuration (for scoped queries)\n\n"
+    "resolver #1\n  nameserver[0] : 192.0.2.1\n"
+)
+
+
 NETWORK_TOOLS = (
     "networksetup ifconfig netstat scutil route dig dscacheutil ipconfig profiles arp "
     "systemextensionsctl ping nc nslookup lsof curl system_profiler"
@@ -410,7 +438,18 @@ NETWORK_HEALTHY: dict[str, str] = {
         "\tinet 192.0.2.10 netmask 0xffffff00 broadcast 192.0.2.255\n"
         "\tstatus: active"
     ),
-    "scutil": _say("<dictionary> {\n  HTTPEnable : 0\n  HTTPSEnable : 0\n}"),
+    "scutil": _by_first_arg(
+        {"--proxy": PROXY_NONE, "--dns": SCUTIL_DNS_ROUTER}, fallback=PROXY_NONE
+    ),
+    "networksetup": _by_first_arg(
+        {
+            "-getdnsservers": "There aren't any DNS Servers set on Wi-Fi.",
+            "-listnetworkserviceorder": SERVICE_ORDER,
+        }
+    ),
+    "ipconfig": _by_first_arg(
+        {"getsummary": "domain_name_server (ip_mult): {192.0.2.1}"}
+    ),
     "ping": _say(
         "PING 192.0.2.2: 56 data bytes\n\n--- ping statistics ---\n"
         "4 packets transmitted, 4 packets received, 0.0% packet loss"
@@ -493,6 +532,283 @@ def test_network_unread_route_leaves_gateway_and_interface_unknown(tmp_path):
     assert "NET_INTERFACE: unknown" in out
     assert "ARP_GATEWAY_IP: unknown" in out
     assert "(interface unknown)" in out
+
+
+# DNS config sources. On a dual-stack home network the router hands out its
+# IPv6 resolvers by DHCPv6 (option 23) and in its router advertisement
+# (RDNSS). The job looked for them with `ipconfig getv6summary`, which macOS
+# 27.3 does not have, and its getsummary parse matched neither line: the
+# router's own IPv6 addresses were reported as a DNS takeover.
+GETSUMMARY_DHCP_RA = (
+    Path(__file__).parent / "fixtures" / "network" / "ipconfig-getsummary-dhcp-ra.txt"
+).read_text(encoding="utf-8")
+ROUTER_V6 = ("fd00:db8:1:0:200:5eff:fe00:5301", "2001:db8:0:1:200:5eff:fe00:5301")
+IPCONFIG_DUAL = (
+    "#!/bin/sh\n"
+    'if [ "$1" = getsummary ]; then\n'
+    "cat <<'STUB_EOF'\n" + GETSUMMARY_DHCP_RA + "STUB_EOF\nexit 0\nfi\n"
+    # What macOS 27.3 answers to `ipconfig getv6summary`.
+    'echo "usage: ipconfig <command> <args>" >&2\nexit 1\n'
+)
+
+
+def _scutil_dns(*servers: str) -> str:
+    rows = "".join(f"  nameserver[{i}] : {s}\n" for i, s in enumerate(servers))
+    dns = (
+        f"DNS configuration\n\nresolver #1\n{rows}  if_index : 4 (en0)\n\n"
+        f"DNS configuration (for scoped queries)\n\nresolver #1\n{rows}"
+    )
+    return _by_first_arg({"--proxy": PROXY_NONE, "--dns": dns})
+
+
+DUAL_STACK = {
+    **NETWORK_HEALTHY,
+    "ipconfig": IPCONFIG_DUAL,
+    "scutil": _scutil_dns("192.0.2.1", *ROUTER_V6),
+}
+TAKEOVER = "a VPN, profile, or local DNS proxy has taken over DNS"
+
+
+def _ipconfig(summary: str) -> str:
+    return IPCONFIG_DUAL.replace(GETSUMMARY_DHCP_RA, summary)
+
+
+# A router that announces its resolvers only in the router advertisement
+# (SLAAC with RDNSS, no DHCPv6).
+GETSUMMARY_RA_ONLY = "".join(
+    line
+    for line in GETSUMMARY_DHCP_RA.splitlines(keepends=True)
+    if "DNS_SERVERS" not in line
+)
+
+
+GETSUMMARY_DHCPV6_ONLY = "".join(
+    line for line in GETSUMMARY_DHCP_RA.splitlines(keepends=True) if "rdnss" not in line
+)
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [GETSUMMARY_DHCP_RA, GETSUMMARY_RA_ONLY, GETSUMMARY_DHCPV6_ONLY],
+    ids=["dhcpv6-and-ra", "ra-only", "dhcpv6-only"],
+)
+def test_router_ipv6_resolvers_from_dhcpv6_and_ra_are_not_a_dns_takeover(
+    summary, tmp_path
+):
+    out = _run(
+        "mac-network.sh", tmp_path, {**DUAL_STACK, "ipconfig": _ipconfig(summary)}
+    )
+    # Exactly these: an extra "known" address could hide a takeover.
+    servers = " ".join(["192.0.2.1", *sorted(ROUTER_V6)])
+    assert f"DNSCFG_DHCP: {servers} (interface en0)" in out
+    assert not any(TAKEOVER in d for d in _details(out))
+    assert "effective resolvers match manual/DHCP configuration" in _details(
+        out, "INFO"
+    )
+    assert _check(out, "dns_config_sources")["result"] == "ok"
+
+
+def test_a_resolver_from_no_source_is_still_a_dns_takeover(tmp_path):
+    stubs = {**DUAL_STACK, "scutil": _scutil_dns("198.51.100.53", *ROUTER_V6)}
+    out = _run("mac-network.sh", tmp_path, stubs)
+    warns = [d for d in _details(out, "WARN") if TAKEOVER in d]
+    assert len(warns) == 1, warns
+    assert "198.51.100.53" in warns[0]
+    assert not any(addr in warns[0] for addr in ROUTER_V6), warns[0]
+
+
+GETDNS_NONE = "There aren't any DNS Servers set on Wi-Fi."
+GETDNS_FAILS = (
+    "#!/bin/sh\n"
+    'if [ "$1" = -getdnsservers ]; then\n'
+    # macOS 27.3, for a service that does not exist: both lines on stdout.
+    '  echo "Wi-Fi is not a recognized network service."\n'
+    '  echo "** Error: The parameters were not valid."\n  exit 4\nfi\n'
+    "exit 0\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("tool", "stub", "marker", "reason"),
+    [
+        ("ipconfig", REFUSE, "DNSCFG_DHCP: unknown (interface en0)", "DHCP DNS"),
+        ("networksetup", GETDNS_FAILS, "DNSCFG_MANUAL: unknown", "manual DNS"),
+        (
+            "scutil",
+            _by_first_arg({"--proxy": PROXY_NONE}),
+            "DNSCFG_EFFECTIVE: unknown",
+            "effective resolvers",
+        ),
+        # The answer a tool prints counts only with the exit status it gives
+        # for it, and only when it has the shape of one.
+        (
+            "ipconfig",
+            IPCONFIG_DUAL.replace("exit 0", "exit 1", 1),
+            "DNSCFG_DHCP: unknown (interface en0)",
+            "DHCP DNS",
+        ),
+        (
+            "networksetup",
+            _by_first_arg({"-getdnsservers": GETDNS_NONE}).replace("exit 0", "exit 1"),
+            "DNSCFG_MANUAL: unknown",
+            "manual DNS",
+        ),
+        (
+            "networksetup",
+            _by_first_arg({"-getdnsservers": "DNS servers: see profile"}),
+            "DNSCFG_MANUAL: unknown",
+            "manual DNS",
+        ),
+    ],
+    ids=[
+        "ipconfig-failed",
+        "getdnsservers-failed",
+        "scutil-dns-empty",
+        "ipconfig-summary-then-exit-1",
+        "getdnsservers-none-then-exit-1",
+        "getdnsservers-not-addresses",
+    ],
+)
+def test_unread_dns_source_is_unknown_not_an_answer(
+    tool, stub, marker, reason, tmp_path
+):
+    """A failed source was "none (DHCP)" or "none", or fed a takeover WARN."""
+    out = _run("mac-network.sh", tmp_path, {**DUAL_STACK, tool: stub})
+    assert marker in out
+    check = _check(out, "dns_config_sources")
+    assert check["result"] == "unknown", check
+    assert reason in check.get("reason", ""), check
+    assert not any(TAKEOVER in d for d in _details(out))
+
+
+def test_unmatched_resolver_with_dhcp_unread_is_not_a_takeover(tmp_path):
+    out = _run("mac-network.sh", tmp_path, {**DUAL_STACK, "ipconfig": REFUSE})
+    infos = [d for d in _details(out, "INFO") if "not matched to a source" in d]
+    assert len(infos) == 1, _details(out)
+    for addr in ROUTER_V6:
+        assert addr in infos[0]
+
+
+def _networksetup(getdns: str, rc: int = 0, order: str = SERVICE_ORDER) -> str:
+    return (
+        "#!/bin/sh\n"
+        'case "$1" in\n'
+        f"  -getdnsservers) cat <<'STUB_EOF'\n{getdns}\nSTUB_EOF\n    exit {rc} ;;\n"
+        f"  -listnetworkserviceorder) cat <<'STUB_EOF'\n{order}\nSTUB_EOF\n    ;;\n"
+        "esac\nexit 0\n"
+    )
+
+
+def test_manual_dns_servers_are_an_answer(tmp_path):
+    stubs = {
+        **DUAL_STACK,
+        "networksetup": _networksetup("1.1.1.1\n2606:4700:4700::1111"),
+        "scutil": _scutil_dns("1.1.1.1", "2606:4700:4700::1111"),
+    }
+    out = _run("mac-network.sh", tmp_path, stubs)
+    assert "DNSCFG_MANUAL: 1.1.1.1 2606:4700:4700::1111" in out
+    assert _check(out, "dns_config_sources")["result"] == "ok"
+    assert any("custom DNS servers configured on Wi-Fi" in d for d in _details(out))
+    assert "effective resolvers match manual/DHCP configuration" in _details(out)
+
+
+def test_resolver_outside_a_manual_list_warns_even_with_dhcp_unread(tmp_path):
+    """Manual servers replace DHCP ones: an unread DHCP source explains nothing."""
+    stubs = {
+        **DUAL_STACK,
+        "ipconfig": REFUSE,
+        "networksetup": _networksetup("1.1.1.1"),
+        "scutil": _scutil_dns("198.51.100.53"),
+    }
+    out = _run("mac-network.sh", tmp_path, stubs)
+    warns = [d for d in _details(out, "WARN") if TAKEOVER in d]
+    assert len(warns) == 1 and "198.51.100.53" in warns[0], _details(out)
+
+
+@pytest.mark.parametrize(
+    ("tool", "stub", "marker"),
+    [
+        (
+            "ipconfig",
+            _by_first_arg({"getsummary": "<dictionary> {\n}"}),
+            "DNSCFG_DHCP: none (interface en0)",
+        ),
+        (
+            "scutil",
+            _by_first_arg(
+                {
+                    "--proxy": PROXY_NONE,
+                    "--dns": "DNS configuration\n\nresolver #1\n"
+                    "  flags : Request A records\n",
+                }
+            ),
+            "DNSCFG_EFFECTIVE: none",
+        ),
+    ],
+    ids=["getsummary-without-dns", "resolver-without-nameserver"],
+)
+def test_no_dns_server_in_a_read_source_is_an_answer(tool, stub, marker, tmp_path):
+    out = _run("mac-network.sh", tmp_path, {**DUAL_STACK, tool: stub})
+    assert marker in out
+    assert _check(out, "dns_config_sources")["result"] == "ok"
+
+
+def test_scutil_dns_answer_then_failure_is_unknown(tmp_path):
+    stub = _scutil_dns("192.0.2.1").replace("exit 0", "exit 1")
+    out = _run("mac-network.sh", tmp_path, {**DUAL_STACK, "scutil": stub})
+    assert "DNSCFG_EFFECTIVE: unknown" in out
+    assert _check(out, "dns_config_sources")["result"] == "unknown"
+
+
+@pytest.mark.parametrize(
+    "route", [SILENT, REFUSE], ids=["no-default-route", "route-unread"]
+)
+def test_dns_sources_of_a_guessed_interface_are_not_compared(route, tmp_path):
+    """Without a route the job reads Wi-Fi / en0, which may not be the network
+    in use: their answers, read or not, are no ground for a takeover WARN."""
+    stubs = {
+        **DUAL_STACK,
+        "route": route,
+        "ipconfig": _by_first_arg({"getsummary": "<dictionary> {\n}"}),
+        "networksetup": GETDNS_FAILS,
+    }
+    out = _run("mac-network.sh", tmp_path, stubs)
+    assert not any(TAKEOVER in d for d in _details(out))
+    assert not any("not matched to a source" in d for d in _details(out))
+    expected = "ok" if route == SILENT else "unknown"
+    assert _check(out, "dns_config_sources")["result"] == expected
+
+
+def test_failed_service_list_is_not_read_as_the_wi_fi_service(tmp_path):
+    stubs = {
+        **DUAL_STACK,
+        "networksetup": _networksetup(GETDNS_NONE, order="").replace(
+            "    ;;\nesac", "    exit 1 ;;\nesac"
+        ),
+    }
+    out = _run("mac-network.sh", tmp_path, stubs)
+    assert "DNSCFG_SERVICE: unknown" in out
+    assert "DNSCFG_MANUAL: unknown" in out
+    assert _check(out, "dns_config_sources")["result"] == "unknown"
+
+
+def test_vpn_default_route_resolvers_are_still_a_takeover(tmp_path):
+    """A tunnel has no network service and ipconfig does not know it."""
+    stubs = {
+        **DUAL_STACK,
+        "route": _say("   route to: default\n  interface: utun4"),
+        "ipconfig": _say(
+            "ipconfig_get_summary(utun4) failed: interface doesn't exist", rc=1
+        ),
+        "scutil": _scutil_dns("100.64.0.53"),
+    }
+    out = _run("mac-network.sh", tmp_path, stubs)
+    assert "DNSCFG_SERVICE: none (interface utun4 has no network service)" in out
+    assert "DNSCFG_MANUAL: none (no network service)" in out
+    assert not any("custom DNS servers" in d for d in _details(out))
+    warns = [d for d in _details(out, "WARN") if TAKEOVER in d]
+    assert len(warns) == 1 and "100.64.0.53" in warns[0], _details(out)
+    assert _check(out, "dns_config_sources")["result"] == "ok"
 
 
 @pytest.mark.parametrize("rc", [0, 1])

@@ -1,0 +1,89 @@
+<dictionary> {
+  IPv4 : <array> {
+    0 : <dictionary> {
+      Addresses : <array> {
+        0 : 192.0.2.10
+      }
+      ChildServiceID : LINKLOCAL-en0
+      ConfigMethod : DHCP
+      DHCP : <dictionary> {
+        LeaseExpirationTime : 12/30/2026 11:40:53
+        LeaseStartTime : 12/20/2026 11:40:53
+        Packet : op = BOOTREPLY
+htype = 1
+flags = 0x0
+hlen = 6
+hops = 0
+xid = 0x12345678
+secs = 1
+ciaddr = 0.0.0.0
+yiaddr = 192.0.2.10
+siaddr = 192.0.2.1
+giaddr = 0.0.0.0
+chaddr = 0:0:5e:0:53:aa
+sname =
+file =
+options:
+Options count is 10
+dhcp_message_type (uint8): ACK 0x5
+server_identifier (ip): 192.0.2.1
+lease_time (uint32): 0xd2f00
+renewal_t1_time_value (uint32): 0x69780
+rebinding_t2_time_value (uint32): 0xb8920
+subnet_mask (ip): 255.255.255.0
+router (ip_mult): {192.0.2.1}
+domain_name_server (ip_mult): {192.0.2.1}
+domain_name (string): example.test
+end (none):
+
+        State : BOUND
+      }
+      IsPublished : TRUE
+      Router : 192.0.2.1
+      RouterARPVerified : TRUE
+      ServiceID : 00000000-0000-4000-8000-000000000001
+      SubnetMasks : <array> {
+        0 : 255.255.255.0
+      }
+    }
+    1 : <dictionary> {
+      ConfigMethod : LinkLocal
+      IsPublished : TRUE
+      ParentServiceID : 00000000-0000-4000-8000-000000000001
+      ServiceID : LINKLOCAL-en0
+    }
+  }
+  IPv6 : <array> {
+    0 : <dictionary> {
+      ConfigMethod : Automatic
+      DHCPv6 : <dictionary> {
+        Mode : Stateless
+        Packet : DHCPv6 REPLY (7) Transaction ID 0xabcdef Length 92
+Options[4] = {
+  CLIENTID (1) Length 14: DUID LLT HW 1 Time 764784737 Addr 00:00:5e:00:53:aa
+  SERVERID (2) Length 10: DUID LL HW 1 Addr 00:00:5e:00:53:01
+  DNS_SERVERS (23) Length 32: fd00:db8:1:0:200:5eff:fe00:5301, 2001:db8:0:1:200:5eff:fe00:5301
+  <unknown> (86) Length 16:  Data 20 01 0d b8 00 00 00 01  02 00 5e ff fe 00 53 01
+}
+
+        State : InformComplete
+      }
+      IsPublished : TRUE
+      RTADV : <dictionary> {
+        RouterAdvertisement : from fe80::200:5eff:fe00:5301, length 176, hop limit 255, lifetime 1800s, reachable 0ms, retransmit 0ms, flags 0x40=[ other ], pref=medium
+	prefix info option (3), length 32 (4):  2001:db8:0:1::/64, flags [ onlink auto ], valid time 7200s, pref. time 3600s
+	prefix info option (3), length 32 (4):  fd00:db8:1::/64, flags [ onlink auto ], valid time 7200s, pref. time 3600s
+	rdnss option (25), length 40 (5):  lifetime 1200s, addr: fd00:db8:1:0:200:5eff:fe00:5301, 2001:db8:0:1:200:5eff:fe00:5301
+	mtu option (5), length 8 (1): 00:00:00:00:05:dc
+	route info option (24), length 8 (1):  ::/0, pref=medium, lifetime 1800s
+	route info option (24), length 16 (2):  2001:db8::/56, pref=medium, lifetime 1800s
+	source link-address option (1), length 8 (1): 00:00:5e:00:53:01
+
+        State : Acquired
+      }
+      ServiceID : 00000000-0000-4000-8000-000000000001
+    }
+  }
+  InterfaceType : Ethernet
+  LinkStatusActive : TRUE
+}

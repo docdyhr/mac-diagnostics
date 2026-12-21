@@ -223,9 +223,14 @@ emit_findings() {
   cfg_dhcp="${cfg_dhcp_raw%% (interface *}"
   cfg_eff=$(val_of DNSCFG_EFFECTIVE)
 
-  if [[ -n "$cfg_manual" && "$cfg_manual" != "none (DHCP)" && "$cfg_manual" != "unknown" ]]; then
+  if [[ -n "$cfg_manual" && "$cfg_manual" != none* && "$cfg_manual" != "unknown" ]]; then
     finding INFO dns "custom DNS servers configured on ${cfg_svc:-active service}: ${cfg_manual}"
   fi
+  # Without a default route (or with one that was not read) the service and
+  # interface the sources came from are guesses (Wi-Fi, en0): no comparison.
+  case "$cfg_dhcp_raw" in
+    *"(interface none)"|*"(interface unknown)") cfg_eff="" ;;
+  esac
   if [[ -n "$cfg_eff" && "$cfg_eff" != "none" && "$cfg_eff" != "unknown" ]]; then
     known=" ${cfg_manual% } ${cfg_dhcp% } "
     unknown_eff=""
@@ -235,7 +240,13 @@ emit_findings() {
         unknown_eff="$unknown_eff $ip"
       fi
     done
-    if [[ -n "$unknown_eff" ]]; then
+    # A source that was not read may be where these came from. Manual servers
+    # replace the service's DHCP ones, so an unread DHCP source cannot explain
+    # a resolver that is not in a manual list.
+    if [[ -n "$unknown_eff" && ( "$cfg_manual" == unknown ||
+          ( "$cfg_dhcp" == unknown && "$cfg_manual" == none* ) ) ]]; then
+      finding INFO dns "effective default resolver(s)${unknown_eff} not matched to a source — the manual or DHCP DNS configuration could not be read"
+    elif [[ -n "$unknown_eff" ]]; then
       finding WARN dns "effective default resolver(s)${unknown_eff} match neither manual nor DHCP DNS config — a VPN, profile, or local DNS proxy has taken over DNS"
     else
       finding INFO dns "effective resolvers match manual/DHCP configuration"
@@ -436,42 +447,68 @@ run --timeout 15 "DNS config sources (manual / DHCP / effective)" \
     network_default_route
     iface=$ROUTE_INTERFACE
     svc=""
+    svc_state=found
     if [[ -n "$iface" ]]; then
-      svc=$(networksetup -listnetworkserviceorder 2>/dev/null | awk -v dev="$iface" "
-        /^\([0-9]+\) / { sub(/^\([0-9]+\) \*?/, \"\"); cur=\$0 }
-        \$0 ~ \"Device: \" dev \"\\\\)\" { print cur; exit }
-      ")
+      # The service list from a networksetup that failed, or that names no
+      # device at all, is not read: the interface may have a service.
+      rc=0
+      raw=$(networksetup -listnetworkserviceorder 2>/dev/null) || rc=$?
+      if (( rc != 0 )) || ! grep -q "Device: " <<< "$raw"; then
+        svc_state=unknown
+      else
+        svc=$(printf "%s\n" "$raw" | awk -v dev="$iface" "
+          /^\([0-9]+\) / { sub(/^\([0-9]+\) \*?/, \"\"); cur=\$0 }
+          \$0 ~ \"Device: \" dev \"\\\\)\" { print cur; exit }
+        ")
+        # A tunnel (utun, a VPN) has no network service: nothing is
+        # configured for it, and ipconfig does not know it either.
+        [[ -z "$svc" ]] && svc_state=none
+      fi
     fi
-    svc="${svc:-Wi-Fi}"
-    echo "DNSCFG_SERVICE: $svc"
-    ns=$(networksetup -getdnsservers "$svc" 2>/dev/null | grep -vE "^There aren" | tr "\n" " " || true)
-    echo "DNSCFG_MANUAL: ${ns:-none (DHCP)}"
-    dhcp=$( { ipconfig getsummary "${iface:-en0}" 2>/dev/null; ipconfig getv6summary "${iface:-en0}" 2>/dev/null; } \
-      | awk "
-        /domain_name_server|RDNSS|ServerAddresses|^[[:space:]]*DNS[[:space:]]*:/ { in_dns=1 }
-        in_dns {
-          line = \$0
-          while (match(line, /[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+|[0-9a-fA-F]*:[0-9a-fA-F:]*:[0-9a-fA-F]*/)) {
-            tok = substr(line, RSTART, RLENGTH)
-            if (tok ~ /[0-9a-fA-F]/ && tok != \"::\") print tok
-            line = substr(line, RSTART + RLENGTH)
-          }
-          if (\$0 ~ /\\}/) in_dns=0
-          else if (\$0 !~ /\\{/ && \$0 !~ /<array>/ && \$0 !~ /^[[:space:]]*[0-9]+[[:space:]]*:/) in_dns=0
-        }
-      " | sort -u | tr "\n" " " || true)
+    case "$svc_state" in
+      unknown)
+        echo "DNSCFG_SERVICE: unknown"
+        manual=unknown ;;
+      none)
+        echo "DNSCFG_SERVICE: none (interface $iface has no network service)"
+        manual="none (no network service)" ;;
+      *)
+        # No default route: Wi-Fi is a guess, and no comparison is made.
+        svc="${svc:-Wi-Fi}"
+        echo "DNSCFG_SERVICE: $svc"
+        rc=0
+        raw=$(networksetup -getdnsservers "$svc" 2>/dev/null) || rc=$?
+        manual=$(printf "%s\n" "$raw" | network_manual_dns_servers "$rc") ;;
+    esac
+    echo "DNSCFG_MANUAL: $manual"
+    # The DHCPv4, DHCPv6 and router-advertisement (RDNSS) servers are all in
+    # getsummary; there is no getv6summary.
+    if [[ "$svc_state" == none ]]; then
+      dhcp=none
+    else
+      rc=0
+      raw=$(ipconfig getsummary "${iface:-en0}" 2>/dev/null) || rc=$?
+      dhcp=$(printf "%s\n" "$raw" | network_dhcp_dns_servers "$rc")
+    fi
     # Without an interface the lookups above fell back to Wi-Fi / en0: say
     # whether that is because there is no default route or it was not read.
-    echo "DNSCFG_DHCP: ${dhcp:-unknown} (interface ${iface:-$ROUTE_STATE})"
-    eff=$(scutil --dns 2>/dev/null | awk "
-      /^DNS configuration \(for scoped queries\)/ { exit }
-      /^resolver #1$/ { in_r1=1; next }
-      /^resolver #[2-9]/ { in_r1=0 }
-      in_r1 && /nameserver\[[0-9]+\]/ { print \$3 }
-    " | sort -u | tr "\n" " " || true)
-    echo "DNSCFG_EFFECTIVE: ${eff:-none}"
+    echo "DNSCFG_DHCP: $dhcp (interface ${iface:-$ROUTE_STATE})"
+    rc=0
+    raw=$(scutil --dns 2>/dev/null) || rc=$?
+    eff=$(printf "%s\n" "$raw" | network_effective_dns_servers "$rc")
+    echo "DNSCFG_EFFECTIVE: $eff"
+    unread=""
     if [[ "$ROUTE_STATE" == unknown ]]; then
-      echo "CHECK_STATE: unknown default-route interface could not be determined"
+      unread="default-route interface"
+    elif [[ "$ROUTE_STATE" == found ]]; then
+      # With no default route the service and interface above are guesses:
+      # a failed lookup there says nothing about this network.
+      [[ "$manual" == unknown ]] && unread="${unread:+$unread, }manual DNS servers"
+      [[ "$dhcp" == unknown ]] && unread="${unread:+$unread, }DHCP DNS servers"
+    fi
+    [[ "$eff" == unknown ]] && unread="${unread:+$unread, }effective resolvers"
+    if [[ -n "$unread" ]]; then
+      echo "CHECK_STATE: unknown could not be read: $unread"
     fi
   ' _ "$SCRIPT_DIR"
 

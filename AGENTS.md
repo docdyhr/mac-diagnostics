@@ -138,7 +138,10 @@ non-zero with nothing listed). The security probes apply this to the
 reassuring answer only ("FileVault is On" needs 0 or 2, "assessments enabled"
 and SIP "enabled" need 0, matched on the line `emit_findings` reads): the
 alarming answer (Off, disabled, custom configuration) is kept whatever the
-exit status, so a real one is never turned into `unknown`. Every job that
+exit status, so a real one is never turned into `unknown`. The DNS-sources job reads its three tools through
+`network_manual_dns_servers`, `network_dhcp_dns_servers` (DHCPv4, DHCPv6 and
+RDNSS, all from `ipconfig getsummary`: there is no `getv6summary`) and
+`network_effective_dns_servers`. Every job that
 needs the default route calls `network_default_route` (`lib-network.sh`):
 IPv4, then IPv6 when IPv4 has none (an interface-scoped IPv6 route is not the
 default), with one state (`found` / `none` / `unknown`) for all of them and
