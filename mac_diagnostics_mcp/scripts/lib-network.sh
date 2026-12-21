@@ -223,3 +223,85 @@ network_normalize_ls_extensions() {
     echo "${key}: ${state}"
   done
 }
+
+# DNS servers the network handed out, from `ipconfig getsummary <iface>`
+# (stdin): DHCPv4 `domain_name_server`, DHCPv6 `DNS_SERVERS` (option 23) and
+# the router advertisement's `rdnss` option. Prints them sorted and
+# space-separated; "none" when the summary was read and names no server;
+# "unknown" when ipconfig failed or printed nothing.
+# There is no `ipconfig getv6summary` (macOS 27.3 prints its usage and exits
+# 1): the IPv6 sources are only in getsummary, under DHCPv6 and RTADV.
+# Usage: ipconfig getsummary en0 | network_dhcp_dns_servers <exit status>
+network_dhcp_dns_servers() {
+  local rc="$1" raw servers
+  raw=$(cat)
+  if (( rc != 0 )) || [[ -z "${raw//[[:space:]]/}" ]]; then
+    echo unknown
+    return 0
+  fi
+  servers=$(printf '%s\n' "$raw" | awk '
+    /domain_name_server|DNS_SERVERS|[Rr][Dd][Nn][Ss][Ss]|ServerAddresses|^[[:space:]]*DNS[[:space:]]*:/ { in_dns=1 }
+    in_dns {
+      line = $0
+      while (match(line, /[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+|[0-9a-fA-F]*:[0-9a-fA-F:]*:[0-9a-fA-F]*/)) {
+        tok = substr(line, RSTART, RLENGTH)
+        if (tok ~ /[0-9a-fA-F]/ && tok != "::") print tok
+        line = substr(line, RSTART + RLENGTH)
+      }
+      if ($0 ~ /\}/) in_dns=0
+      else if ($0 !~ /\{/ && $0 !~ /<array>/ && $0 !~ /^[[:space:]]*[0-9]+[[:space:]]*:/) in_dns=0
+    }
+  ' | sort -u | tr '\n' ' ')
+  servers=${servers% }
+  echo "${servers:-none}"
+}
+
+# Manual DNS servers of a network service, from `networksetup
+# -getdnsservers <service>` (stdin). "There aren't any DNS Servers set" at
+# exit 0 is "none (DHCP)"; addresses at exit 0 are the list. A failed
+# networksetup (exit 4 for a service that does not exist), no output, or a
+# line that is not an address is "unknown".
+# Usage: networksetup -getdnsservers Wi-Fi | network_manual_dns_servers <exit status>
+network_manual_dns_servers() {
+  local rc="$1" raw tok list=""
+  raw=$(cat)
+  if (( rc != 0 )) || [[ -z "${raw//[[:space:]]/}" ]]; then
+    echo unknown
+    return 0
+  fi
+  if grep -q "^There aren't any DNS Servers set" <<< "$raw"; then
+    echo "none (DHCP)"
+    return 0
+  fi
+  while IFS= read -r tok; do
+    [[ -z "$tok" ]] && continue
+    if [[ ! "$tok" =~ ^[0-9]+(\.[0-9]+){3}$ && ! "$tok" =~ ^[0-9a-fA-F]*:[0-9a-fA-F:]*(%[a-z0-9]+)?$ ]]; then
+      echo unknown
+      return 0
+    fi
+    list="$list $tok"
+  done < <(printf '%s\n' "$raw" | tr -s ' \t' '\n')
+  echo "${list# }"
+}
+
+# The default resolver's name servers, from `scutil --dns` (stdin): every
+# nameserver of the first `resolver #1` block, before the scoped section.
+# "unknown" when scutil failed or printed no "DNS configuration" header;
+# "none" when it did and that resolver lists no name server.
+# Usage: scutil --dns | network_effective_dns_servers <exit status>
+network_effective_dns_servers() {
+  local rc="$1" raw servers
+  raw=$(cat)
+  if (( rc != 0 )) || ! grep -q "^DNS configuration" <<< "$raw"; then
+    echo unknown
+    return 0
+  fi
+  servers=$(printf '%s\n' "$raw" | awk '
+    /^DNS configuration \(for scoped queries\)/ { exit }
+    /^resolver #1$/ { if (seen) exit; seen=1; in_r1=1; next }
+    /^resolver #[0-9]/ { in_r1=0 }
+    in_r1 && /nameserver\[[0-9]+\]/ { print $3 }
+  ' | sort -u | tr '\n' ' ')
+  servers=${servers% }
+  echo "${servers:-none}"
+}
