@@ -540,13 +540,21 @@ run --timeout 15 "ARP table: gateway identity and duplicate MACs" \
     tbl_rc=0
     tbl=$(arp -an 2>/dev/null) || tbl_rc=$?
     macs=$(printf "%s\n" "$tbl" | grep -oE " at ([0-9a-f]{1,2}:){5}[0-9a-f]{1,2}" || true)
-    # ifconfig always lists at least lo0: nothing from it is not "no LAN".
-    ifall=$(ifconfig 2>/dev/null || true)
+    # ifconfig always lists at least lo0: nothing from it is not "no LAN",
+    # and neither is what it printed before it failed.
+    ifall_rc=0
+    ifall=$(ifconfig 2>/dev/null) || ifall_rc=$?
+    if [[ $ifall_rc -ne 0 ]]; then ifall=""; fi
     lan=$(printf "%s\n" "$ifall" | awk "/^[a-z]/ {b = 0} /inet [0-9.]+ .*broadcast/ {b = 1} /status: active/ && b {n++; b = 0} END {print n + 0}" || true)
     # A point-to-point default route (a tunnel) has a gateway and no ARP entry.
+    # The interface line counts only from an ifconfig that exited 0.
     p2p="" ifline=""
     if [[ -n "$gw" ]]; then
-      ifline=$(ifconfig "$ROUTE_INTERFACE" 2>/dev/null | awk "NR == 1" || true)
+      if_rc=0
+      if_out=$(ifconfig "$ROUTE_INTERFACE" 2>/dev/null) || if_rc=$?
+      if [[ $if_rc -eq 0 ]]; then
+        ifline=$(printf "%s\n" "$if_out" | awk "NR == 1" || true)
+      fi
       case "$ifline" in
         *POINTOPOINT*) p2p=1 ;;
       esac
