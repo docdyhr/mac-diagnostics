@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.9.0] — 2026-12-22
+
 ### Added
 - **Per-check coverage in diagnostic results** — shared shell checks emit additive `CHECK:OK` / `CHECK:UNKNOWN` / `CHECK:SKIPPED` lines (`CHECK:ISSUE` is available for semantic checks), which the MCP runner returns as structured `checks` plus a `coverage` summary. An `ok` check means collection ran, not that the domain is healthy. A CHECK-aware run with no usable checks is `incomplete` unless WARN/CRIT findings take precedence, is excluded from baselines, and returns an explicit delta error when comparison was requested; mixed usable/unknown coverage keeps normal severity status. Legacy reports without CHECK markers retain their old behavior. CI validates CHECK grammar. (PRD item 19, first slice.)
 - **Shared raw-output normalizers and fixtures** — `lib-network.sh` and `lib-backup.sh` are now the single parsing path for live probes and tests. `tests/test_raw_fixtures.py` runs anonymized raw ping, curl, route/ifconfig, and `tmutil` fixtures through those functions and then through `emit_findings`, covering empty, denied, malformed, localized, and timed-out output. Ping parse failures stay unknown instead of becoming packet loss; malformed curl output cannot become HTTPS success; unreadable backup state is not reported as none; invalid latest-backup timestamps produce unknown age and a WARN. Legacy normalized-report fixtures remain supported. (PRD item 19, raw-fixture slice.)
@@ -659,7 +661,8 @@ disappear after upgrading — the new values are the correct ones.
   240 s timeout and 500 KB output cap.
 - Top-level `mac-sleep-investigate.sh` for backwards-compatible invocation.
 
-[Unreleased]: https://github.com/docdyhr/mac-diagnostics/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/docdyhr/mac-diagnostics/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/docdyhr/mac-diagnostics/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/docdyhr/mac-diagnostics/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/docdyhr/mac-diagnostics/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/docdyhr/mac-diagnostics/compare/v0.6.1...v0.7.0
