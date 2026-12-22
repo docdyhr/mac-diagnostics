@@ -1,7 +1,7 @@
 # Product Requirements Document — mac-diagnostics
 
-Status: living document · Last updated: 2026-12-19
-Current shipped version: 0.8.1 (2026-12-18)
+Status: living document · Last updated: 2026-12-22
+Current shipped version: 0.9.0 (2026-12-22)
 
 ---
 
@@ -130,7 +130,7 @@ independently shippable; later items build on earlier ones).
 | 15 | Log-volume analysis | Parked as a standalone feature; conflicts with bounded execution. New diagnostics use bounded, triggered queries instead |
 | 16 | Network security: DNS-tamper detection + third-party add-ons | ✅ **shipped 2026-11-26** (0.6.0) — extended `investigate_network` (cross-resolver DNS diff, stack-vs-dig, DHCP/manual/effective DNS, /etc/hosts, proxy/PAC, profiles, ARP, lsof attribution) + new `check_network_addons` (Little Snitch incl. Endpoint Security/BPF state, KnockKnock, dnscrypt-proxy; native vs third-party cleanly separated) |
 | 17 | Compliance mapping: CIS macOS / mSCP control references on findings, a `compliance_check(baseline)` tool with PASS / FAIL / NOT_ASSESSED coverage, and CIS MCP Server Benchmark checks in `list_mcp_servers` | Proposed 2026-12-12 — [design note](compliance-design.md). Three phases, each shippable alone: (1) `[ref:]` → structured `controls` from a pinned mSCP-generated data file (S); (3) MCP client-config checks (S–M); (2) `compliance_check` (M–L). No CIS text, no sudo, mSCP not a runtime dependency. Remains proposed; not promoted ahead of current items 19–24 |
-| 18 | Mail connectivity: Connection Doctor log analysis, port/TLS/DNS probes, local port-block detection; stuck system extension check | ✅ **shipped 2026-12-19** (unreleased) — new `investigate_mail` (logs + probes + network filters cross-checked; no log content returned) and a stuck-extension WARN in `check_network_addons`, after the 2026-12-18 outage where a Little Snitch upgrade left an old network extension pending uninstall and every IMAP connection on 993 hung |
+| 18 | Mail connectivity: Connection Doctor log analysis, port/TLS/DNS probes, local port-block detection; stuck system extension check | ✅ **shipped 2026-12-19** (0.9.0) — new `investigate_mail` (logs + probes + network filters cross-checked; no log content returned) and a stuck-extension WARN in `check_network_addons`, after the 2026-12-18 outage where a Little Snitch upgrade left an old network extension pending uninstall and every IMAP connection on 993 hung |
 
 ### 5.2 Current coverage backlog — 2026-12-19 review
 
@@ -140,11 +140,11 @@ The P0 trust work lands first; detailed requirements and test contracts are in
 
 | # | Priority | Feature | Value | Effort |
 |---|----------|---------|-------|--------|
-| 19 | P0 | Diagnostic truthfulness and per-check coverage ✅ **implemented 2026-12-19 (unreleased)** — CHECK contract, runner aggregation, status/baseline handling, layered network/HTTPS truthfulness, backup wording and mounted destination/failure-event probes, process-argv privacy, and raw-output fixtures | Makes `unknown` explicit; fixes ICMP-only offline claims, Time Machine overclaims, residual process-argv exposure, and normalization-test gaps | M |
+| 19 | P0 | Diagnostic truthfulness and per-check coverage ✅ **implemented 2026-12-19 (0.9.0)** — CHECK contract, runner aggregation, status/baseline handling, layered network/HTTPS truthfulness, backup wording and mounted destination/failure-event probes, process-argv privacy, and raw-output fixtures | Makes `unknown` explicit; fixes ICMP-only offline claims, Time Machine overclaims, residual process-argv exposure, and normalization-test gaps | M |
 | 20 | P1 | Battery drain and charging analysis | Diagnoses overnight drain, stalled charging, and charge rate instead of reporting battery health alone | M |
 | 21 | P1 | Crash signatures and unexpected-restart diagnosis | Groups modern crash reports by cause and distinguishes panics from other restarts | M–L |
 | 22 | P1 | Sustained performance, memory, and I/O analysis | Separates transient spikes from sustained pressure; covers Spotlight-related slowdowns | M |
-| 23 | P1 | Dynamic storage discovery and targeted drill-down — **first slice implemented 2026-12-19 (unreleased)**: top-level home enumeration, shared deadline, per-directory states | Finds consumers outside the curated list and accounts for every unscanned branch | M |
+| 23 | P1 | Dynamic storage discovery and targeted drill-down — **first slice implemented 2026-12-19 (0.9.0)**: top-level home enumeration, shared deadline, per-directory states | Finds consumers outside the curated list and accounts for every unscanned branch | M |
 | 24 | P2 | Bluetooth reliability diagnostics (`investigate_bluetooth`) | Adds a focused path for peripheral disconnects without a noisy general-hardware dump | M–L |
 
 After item 24, candidates remain separate USB/Thunderbolt and display/audio
@@ -276,6 +276,11 @@ separate proposal and is not implicitly scheduled by this sequence.
   concurrency locking, `diagnostic_history` multi-run trend tool,
   equal-citizen multi-client MCP auditing, and CI hardening (Python matrix,
   SHA-pinned actions, pinned ruff, macOS shellcheck).
+- **0.9.0** (2026-12-22) — Backlog item 18 (`investigate_mail` and the
+  stuck system extension check), item 19 (per-check coverage: the CHECK
+  contract, raw-output fixtures, mounted backup destination probes), the
+  first slice of item 23 (dynamic storage discovery), and fixes so that a
+  failed, withheld or hung probe reports `unknown` instead of an answer.
 - Historical backlog items were promoted only after the previous release
   shipped and the changelog was reviewed against §3's gap list. Current work
   follows the sequence above instead.
@@ -321,7 +326,7 @@ separate proposal and is not implicitly scheduled by this sequence.
 
 ### 9.1 Item 19 — diagnostic truthfulness and per-check coverage
 
-**Status:** ✅ implemented 2026-12-19 (unreleased) — per-check coverage,
+**Status:** ✅ implemented 2026-12-19 (0.9.0) — per-check coverage,
 layered network truthfulness, backup truthfulness and probes, process-argv
 privacy, and raw-output fixtures are complete. Missing Time Machine
 configuration no longer implies other backup methods are absent; third-party
@@ -536,7 +541,7 @@ static and live process-argv checks.
 **Priority:** P1 · **Tool:** extend `storage_breakdown` /
 `mac-storage.sh` · **Effort:** M
 
-**Status:** first slice implemented 2026-12-19 (unreleased, issues #35–#37) —
+**Status:** first slice implemented 2026-12-19 (0.9.0, issues #35–#37) —
 `lib-storage.sh` sizes the curated list and the top level of the home folder
 in parallel under one deadline; every directory is measured or marked
 `partial`, `timeout`, `budget` or `error` with a `CHECK:UNKNOWN` line; sizes
