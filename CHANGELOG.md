@@ -5,6 +5,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+- Raise the minimum `fastmcp` version from 3.4.10 to 4.2.11 (still `<5`) to exclude releases affected by GHSA-6hqr-xhrp-282v, GHSA-c2xp-w798-5c6j, GHSA-rr78-9cpj-xghq and GHSA-qj57-rjw3-rgx3. FastMCP 3.x is no longer supported: its fixed release (3.4.17) and 4.2.11 cannot share one lower bound. The server uses stdio with no OAuth, background tasks, mounted servers or FastMCP client, so none of these paths is known to be reachable here; the floor keeps installs off the affected releases.
+
 ## [0.9.0] — 2026-12-22
 
 ### Added

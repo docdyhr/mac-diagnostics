@@ -333,7 +333,7 @@ publishing, no tokens).
 - Bash: the system `/bin/bash` (3.2). The scripts and every shell they start run under it, never a `bash` found on `PATH` (timeouts use `/usr/bin/timeout` when present, else `timeout` or `gtimeout` on `PATH`, else `/usr/bin/perl`)
 - Standard macOS tools: `pmset`, `log`, `launchctl`, `system_profiler`, `ioreg`, `notifyutil`; `osascript` only for `--login-items`
 - `python3` (Command Line Tools or Homebrew) for parsing MCP client configs in `mac-mcp-servers.sh`; without it the script reports the gap instead of failing
-- Python ≥ 3.11 and `fastmcp>=3.4.10,<5` — MCP server only
+- Python ≥ 3.11 and `fastmcp>=4.2.11,<5` — MCP server only
 
 Some commands return partial output depending on macOS privacy settings.
 
