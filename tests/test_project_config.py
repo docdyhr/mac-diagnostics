@@ -28,7 +28,7 @@ def test_ruff_pin_matches_pre_commit_rev():
 def test_fastmcp_is_bounded_to_a_tested_major():
     deps = _pyproject()["project"]["dependencies"]
     fastmcp = next(d for d in deps if d.startswith("fastmcp"))
-    assert re.fullmatch(r"fastmcp>=3\.4\.10,<5", fastmcp), (
+    assert re.fullmatch(r"fastmcp>=4\.2\.11,<5", fastmcp), (
         f"fastmcp bound changed unexpectedly (verify major compatibility): {fastmcp}"
     )
 
